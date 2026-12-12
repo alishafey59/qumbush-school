@@ -100,19 +100,37 @@ export function teacherRoutes(db: Db): Router {
       )
     ]);
     // حصص النهاردة: أهم حاجة في يوم المدرس — بضغطة واحدة على الحضور
+    // حصص النهاردة = حصصه من الجدول + التغطيات اللي اتعيّن عليها النهاردة (وعليها علامة)
     const today = await db.query(
       `select ts.period_no, to_char(ts.starts_at,'HH24:MI') as starts_at, to_char(ts.ends_at,'HH24:MI') as ends_at,
               c.id as class_id, c.name as class_name, s.id as subject_id, s.name as subject_name,
-              (select count(*)::int from enrollments e where e.class_id = c.id and e.status = 'active') as students,
+              class_active_students(c.id) as students,
               exists(select 1 from attendance a
                       where a.class_id = c.id and a.subject_id = s.id
-                        and a.attendance_date = (now() at time zone 'Africa/Cairo')::date) as taken
+                        and a.attendance_date = (now() at time zone 'Africa/Cairo')::date) as taken,
+              false as is_coverage, null::text as absent_teacher_name, null::uuid as coverage_id
          from timetable_slots ts
          join classes c on c.id = ts.class_id
          join subjects s on s.id = ts.subject_id
         where ts.teacher_id = $1
           and ts.day_of_week = extract(dow from (now() at time zone 'Africa/Cairo')::date)
-        order by ts.period_no`,
+        union all
+       select lc.period_no,
+              coalesce(to_char(lc.starts_at,'HH24:MI'), ''), coalesce(to_char(lc.ends_at,'HH24:MI'), ''),
+              c.id, c.name, s.id, s.name,
+              class_active_students(c.id),
+              exists(select 1 from attendance a
+                      where a.class_id = c.id and a.subject_id = s.id
+                        and a.attendance_date = (now() at time zone 'Africa/Cairo')::date),
+              true, ap.full_name, lc.id
+         from lesson_coverages lc
+         join classes c on c.id = lc.class_id
+         join subjects s on s.id = lc.subject_id
+         join teachers at on at.id = lc.absent_teacher_id
+         join profiles ap on ap.id = at.profile_id
+        where lc.substitute_teacher_id = $1 and lc.status = 'assigned'
+          and lc.lesson_date = (now() at time zone 'Africa/Cairo')::date
+        order by 1`,
       [user.teacherId]
     );
     ok(res, {
@@ -432,10 +450,13 @@ export function teacherRoutes(db: Db): Router {
     if (!body.success) throw badRequest('بيانات الحضور غير صحيحة');
     const { classId, subjectId, sessionNo, entries } = body.data;
     const date = body.data.date ?? todayInCairo();
-    if (!(await teacherCanAccessClassSubject(db, user.teacherId!, classId, subjectId))) {
+    // التغطية المعتمدة بتسمح بتسجيل حضور الحصة نفسها (يومها بس)
+    if (!(await teacherCanAccessClassSubject(db, user.teacherId!, classId, subjectId, date))) {
       throw forbidden('هذه المادة ليست من موادك في هذا الفصل');
     }
-    const enrolled = await db.query(`select student_id from enrollments where class_id=$1 and status='active'`, [classId]);
+    // قايمة الفصل من دالة المالك: البديل مش مدرس الفصل، فقراءة enrollments تحت RLS
+    // كانت بترجع صفر صفوف وترفض حضور طالب موجود فعلًا.
+    const enrolled = await db.query(`select student_id from class_enrollments($1)`, [classId]);
     const allowed = new Set(enrolled.rows.map((x: any) => x.student_id));
     for (const e of entries) if (!allowed.has(e.studentId)) throw forbidden('أحد الطلاب ليس ضمن هذا الفصل');
 

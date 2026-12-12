@@ -9,6 +9,7 @@ import AdminStaff from './pages/admin/Staff';
 import AdminGrades from './pages/admin/Grades';
 import AdminAudit from './pages/admin/Audit';
 import AdminSettings from './pages/admin/Settings';
+import AdminAbsences from './pages/admin/Absences';
 import TeacherDashboard from './pages/teacher/Dashboard';
 import TeacherAttendance from './pages/teacher/Attendance';
 import TeacherGradeEntry from './pages/teacher/GradeEntry';
@@ -72,6 +73,7 @@ export default function App() {
       <Route path="/admin/content" element={<Guard role="admin"><ContentPage /></Guard>} />
       <Route path="/admin/files" element={<Guard role="admin"><FilesPage /></Guard>} />
       <Route path="/admin/timetable" element={<Guard role="admin"><TimetablePage /></Guard>} />
+      <Route path="/admin/absences" element={<Guard role="admin"><AdminAbsences /></Guard>} />
       <Route path="/admin/export" element={<Guard role="admin"><ExportPage /></Guard>} />
       <Route path="/admin/recovery" element={<Guard role="admin"><AdminRecovery /></Guard>} />
       <Route path="/admin/audit" element={<Guard role="admin"><AdminAudit /></Guard>} />

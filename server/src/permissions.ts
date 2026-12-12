@@ -56,12 +56,27 @@ export async function teacherAssignments(db: Db, teacherId: string) {
   return r.rows;
 }
 
-export async function teacherCanAccessClassSubject(db: Db, teacherId: string, classId: string, subjectId: string): Promise<boolean> {
+/**
+ * هل له حق العمل على هذه المادة في هذا الفصل؟
+ * الإسناد الأصلي، **أو** تغطية معتمدة من المدير في يوم معيّن.
+ * التغطية بتدي حق الحصة نفسها بس — مش بتفتح المادة طول الترم.
+ */
+export async function teacherCanAccessClassSubject(
+  db: Db, teacherId: string, classId: string, subjectId: string, onDate?: string
+): Promise<boolean> {
   const r = await db.query(
     `select 1 from teacher_assignments where teacher_id = $1 and class_id = $2 and subject_id = $3 limit 1`,
     [teacherId, classId, subjectId]
   );
-  return r.rows.length > 0;
+  if (r.rows.length > 0) return true;
+  const cov = await db.query(
+    `select 1 from lesson_coverages
+      where substitute_teacher_id = $1 and class_id = $2 and subject_id = $3
+        and status = 'assigned' and lesson_date = coalesce($4::date, (now() at time zone 'Africa/Cairo')::date)
+      limit 1`,
+    [teacherId, classId, subjectId, onDate ?? null]
+  );
+  return cov.rows.length > 0;
 }
 
 export async function teacherCanAccessClass(db: Db, teacherId: string, classId: string): Promise<boolean> {

@@ -25,6 +25,7 @@ export const NAV: Record<string, NavItem[]> = {
     { to: '/admin/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
     { to: '/admin/files', label: 'الملفات', icon: <IconFile /> },
     { to: '/admin/timetable', label: 'الجدول الدراسي', icon: <IconCalendar /> },
+    { to: '/admin/absences', label: 'غياب المدرس والبديل', icon: <IconAlert /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> },
     { to: '/admin/export', label: 'تصدير التقارير', icon: <IconChart /> },
     { to: '/admin/recovery', label: 'استعادة الدخول', icon: <IconKey /> },

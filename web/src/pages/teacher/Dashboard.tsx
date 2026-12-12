@@ -12,7 +12,7 @@ interface Resp {
   exams: { id: string; title: string; max_score: number; exam_date: string | null; subject_name: string; class_name: string; graded: number; submitted: number; approved: number; published: number; returned: number }[];
   announcements: { id: string; title: string; body: string; publish_at: string; is_pinned: boolean }[];
   timetable: { day_of_week: number; period_no: number; starts_at: string; ends_at: string; subject_name: string; class_name: string }[];
-  today: { period_no: number; starts_at: string; ends_at: string; class_id: string; class_name: string; subject_id: string; subject_name: string; students: number; taken: boolean }[];
+  today: { period_no: number; starts_at: string; ends_at: string; class_id: string; class_name: string; subject_id: string; subject_name: string; students: number; taken: boolean; is_coverage?: boolean; absent_teacher_name?: string | null; coverage_id?: string | null }[];
   todayDate: string;
   nowCairo: string;
 }
@@ -56,11 +56,13 @@ export default function TeacherDashboard() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-extrabold">{t.subject_name}</span>
                         <Badge>فصل {t.class_name}</Badge>
+                        {t.is_coverage && <Badge tone="bg-amber-100 text-amber-900">تغطية</Badge>}
                         {current && <Badge tone="bg-brand-600 text-white">دلوقتي</Badge>}
                         {t.taken && <Badge tone="bg-emerald-50 text-emerald-700">تم تسجيل الحضور</Badge>}
                       </div>
                       <div className="mt-1 text-[11px] text-ink/50">
                         الحصة {t.period_no} · <span dir="ltr" className="whitespace-nowrap">{t.starts_at}–{t.ends_at}</span> · الطلاب {num(t.students)}
+                        {t.is_coverage && t.absent_teacher_name && <> · بدل {t.absent_teacher_name}</>}
                       </div>
                     </div>
                     <Link

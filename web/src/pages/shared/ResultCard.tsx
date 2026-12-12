@@ -12,6 +12,7 @@ interface Resp {
   class: ClassInfo | null;
   rank: number | null;
   rankAvailable: boolean;
+  incompleteCount?: number;
   classSize: number;
   printedAt: string;
 }
@@ -49,6 +50,7 @@ export default function ResultCard() {
           classSize={data.classSize}
           printedAt={data.printedAt}
           school={data.school ?? null}
+          incompleteCount={data.incompleteCount ?? 0}
         />
       </Card>
       <div className="mt-4 print:hidden">

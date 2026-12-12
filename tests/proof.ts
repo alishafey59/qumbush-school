@@ -1251,6 +1251,146 @@ check('وكل ورقة بتحمل ترتيبها أو «مش متاح»', printR
 check('الطالب لا يفتح ورقة نتيجة طالب آخر من مسار المدير = 403',
   (await studentA2('GET', `/admin/results/${cardStudent}`)).status === 403);
 
+// ---------- 47) غياب المدرس والبديل ----------
+// السيناريو اللي المدير وصفه: مدرس غاب الصبح، فحصصه بقت مكشوفة، وعيّن بديل، والبديل شافها.
+const absToday = todayInCairo();
+const absDow = (await q(`select extract(dow from $1::date)::int as d`, [absToday])).rows[0].d;
+const termNow = (await q(`select id from terms where is_current limit 1`)).rows[0].id;
+const tId = async (u: string) => (await q(`select t.id, t.profile_id from teachers t join profiles p on p.id=t.profile_id where p.username=$1`, [u])).rows[0];
+const abT = await tId('t.salah');       // الغايب
+const subT = await tId('t.karim');      // البديل المتاح
+const busyT = await tId('t.mona');      // عنده حصة في نفس الوقت
+const freeT = await tId('t.hoda');      // حصة تانية مكشوفة بعد شوية
+
+// جدول مضمون لليوم: حصة ٩ لسه مش موجودة في البيانات التجريبية
+const mkSlot = (classId: string, code: string, teacherId: string, period: number) =>
+  q(`insert into timetable_slots (class_id, subject_id, teacher_id, term_id, day_of_week, period_no, starts_at, ends_at)
+     select $1, s.id, $2, $3, $4, $5, '13:00', '13:45' from subjects s where s.code = $6
+     on conflict do nothing`, [classId, teacherId, termNow, absDow, period, code]);
+const class31 = (await q(`select id from classes where name='3/1'`)).rows[0].id;
+await mkSlot(ownClass.id, 'MATH', abT.id, 9);
+await mkSlot(class31, 'ARB', busyT.id, 9);   // مشغول في نفس الحصة
+await mkSlot((await q(`select id from classes where name='2/1'`)).rows[0].id, 'ENG', freeT.id, 9);
+const slotCount = (await q(`select count(*)::int as n from timetable_slots where day_of_week=$1 and period_no=9`, [absDow])).rows[0].n;
+check('جدول اليوم جاهز للحصة ٩ (control > 0)', slotCount >= 3, String(slotCount));
+
+const gradesBefore = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const attBefore = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
+
+check('المدرس لا يسجّل غياب مدرس آخر من مسار المدير = 403',
+  (await teacher('POST', '/admin/teacher-absences', { teacherId: abT.id, date: absToday, kind: 'full_day' })).status === 403);
+check('المدرس لا يعيّن بديل بنفسه = 403',
+  (await teacher('POST', '/admin/coverages/00000000-0000-0000-0000-000000000000/assign', { substituteTeacherId: subT.id })).status === 403);
+
+const absRes = await admin('POST', '/admin/teacher-absences', { teacherId: abT.id, date: absToday, kind: 'full_day', reason: 'مرضي' });
+const uncovered = Number(absRes.body?.data?.uncoveredLessons ?? 0);
+check('غياب المدرس يولّد حصص مكشوفة من الجدول (control > 0)', absRes.status === 200 && uncovered > 0, `عدد=${uncovered}`);
+check('ونفس الغياب مرة تانية مرفوض = 400',
+  (await admin('POST', '/admin/teacher-absences', { teacherId: abT.id, date: absToday, kind: 'full_day' })).status === 400);
+
+const dayView = await admin('GET', `/admin/teacher-absences?date=${absToday}`);
+const openLessonsToday = dayView.body?.data?.lessons ?? [];
+check('شاشة اليوم بتعرض الحصص المكشوفة (control > 0)', dayView.status === 200 && openLessonsToday.length > 0, `${openLessonsToday.length}`);
+const mathLesson = openLessonsToday.find((l: any) => l.period_no === 9 && l.subject_name === 'الرياضيات');
+check('الحصة المكشوفة بتقول مين كان المفروض ياخدها والفصل والمادة',
+  !!mathLesson && !!mathLesson.absent_teacher_name && !!mathLesson.class_name, JSON.stringify(mathLesson?.class_name ?? null));
+const candIds = (mathLesson?.candidates ?? []).map((c: any) => c.teacher_id);
+check('الغايب مش مرشح لنفسه', !!mathLesson && !candIds.includes(abT.id));
+check('المدرس المشغول في نفس الحصة مش مرشح', !!mathLesson && !candIds.includes(busyT.id));
+check('المدرس الفاضي مرشح فعلًا (control: القايمة مش فاضية)', !!mathLesson && candIds.length > 0 && candIds.includes(subT.id),
+  JSON.stringify(candIds));
+const sortedBySubject = (mathLesson?.candidates ?? []).every((c: any, i: number, arr: any[]) =>
+  i === 0 || (arr[i - 1].same_subject ? 1 : 0) >= (c.same_subject ? 1 : 0));
+check('المرشحون مرتّبين: نفس المادة الأول', sortedBySubject, JSON.stringify((mathLesson?.candidates ?? []).map((c: any) => [c.full_name, c.same_subject])));
+
+const assign = await admin('POST', `/admin/coverages/${mathLesson?.coverage_id}/assign`, { substituteTeacherId: busyT.id });
+check('تعيين مدرس مشغول في نفس الوقت مرفوض برسالة مفهومة',
+  assign.status === 400 && String(assign.body?.error?.message ?? '').includes('نفس الوقت'), JSON.stringify(assign.body?.error ?? {}));
+const assignOk = await admin('POST', `/admin/coverages/${mathLesson?.coverage_id}/assign`, { substituteTeacherId: subT.id });
+check('المدير يعيّن بديل فاضي = 200', assignOk.status === 200, JSON.stringify(assignOk.body?.error ?? {}));
+
+// البديل يشوفها في «حصص النهاردة» بتاعته وعليها علامة تغطية
+const subDash = await sciTeacher('GET', '/teacher/dashboard');
+const covRow = (subDash.body?.data?.today ?? []).find((t: any) => t.is_coverage && t.period_no === 9);
+check('البديل يشوف التغطية في حصص النهاردة (control > 0)', !!covRow, JSON.stringify((subDash.body?.data?.today ?? []).map((t: any) => t.period_no)));
+check('وعليها علامة تغطية واسم المدرس الغايب', !!covRow && covRow.absent_teacher_name === 'سامي محمد عبد الله', String(covRow?.absent_teacher_name ?? ''));
+// الغياب مايمسحش الدرجات ولا الحضور
+const gradesAfterAbs = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const attAfter = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
+check('الغياب مايمسحش أي درجة مسجّلة', gradesAfterAbs === gradesBefore, `${gradesBefore} → ${gradesAfterAbs}`);
+check('الغياب مايمسحش أي حضور مسجّل', attAfter === attBefore, `${attBefore} → ${attAfter}`);
+
+// تلات ثقوب ظهرت وأنا بجرّب بعيني: الساعة والطلاب وحق تسجيل الحضور
+check('التغطية بتحمل وقت الحصة نفسها (مش 00:00)', !!covRow && covRow.starts_at === '13:00' && covRow.ends_at === '13:45',
+  JSON.stringify({ s: covRow?.starts_at, e: covRow?.ends_at }));
+check('والبديل بيشوف عدد طلاب الفصل (control > 0)', !!covRow && Number(covRow.students) > 0, String(covRow?.students));
+const covRoster = (await q(`select s.id from enrollments e join students s on s.id=e.student_id where e.class_id=$1 and e.status='active' limit 1`, [mathLesson.class_id])).rows[0];
+const covAtt = await sciTeacher('POST', '/teacher/attendance', {
+  classId: mathLesson.class_id, subjectId: mathLesson.subject_id, date: absToday, sessionNo: 9,
+  entries: [{ studentId: covRoster.id, status: 'present' }]
+});
+check('البديل يقدر يسجّل حضور الحصة اللي غطّاها = 200', covAtt.status === 200, JSON.stringify(covAtt.body?.error ?? {}));
+const class21 = (await q(`select id from classes where name='2/1'`)).rows[0].id;
+const arbSubject = (await q(`select id from subjects where code='ARB'`)).rows[0].id;
+const student21 = (await q(`select student_id from class_enrollments($1) limit 1`, [class21])).rows[0].student_id;
+const notCovering = await teacher('POST', '/teacher/attendance', {
+  classId: class21, subjectId: arbSubject, date: absToday, sessionNo: 9,
+  entries: [{ studentId: student21, status: 'present' }]
+});
+check('ونفس المدرس مايقدرش يسجّل حضور مادة مش بتاعته في يوم مش مغطّي = 403', notCovering.status === 403, String(notCovering.status));
+const covOtherDash = await teacher('GET', '/teacher/dashboard');
+check('المدرس الغايب مايشوفش التغطية كأنها حصته', !(covOtherDash.body?.data?.today ?? []).some((t: any) => t.is_coverage));
+
+// البديل ماياخدش حصتين في نفس الوقت: حصة تانية مكشوفة في نفس الحصة
+const absFree = await admin('POST', '/admin/teacher-absences', { teacherId: freeT.id, date: absToday, kind: 'period', periodNo: 9 });
+check('غياب حصة واحدة يولّد حصة مكشوفة واحدة', Number(absFree.body?.data?.uncoveredLessons ?? 0) === 1, String(absFree.body?.data?.uncoveredLessons));
+const view2 = await admin('GET', `/admin/teacher-absences?date=${absToday}`);
+const engLesson = (view2.body?.data?.lessons ?? []).find((l: any) => l.period_no === 9 && l.subject_name === 'اللغة الإنجليزية');
+const doubleBook = await admin('POST', `/admin/coverages/${engLesson?.coverage_id}/assign`, { substituteTeacherId: subT.id });
+check('البديل ماياخدش حصتين في نفس الوقت = 400',
+  doubleBook.status === 400 && String(doubleBook.body?.error?.message ?? '').includes('حصة تانية'), JSON.stringify(doubleBook.body?.error ?? {}));
+
+// الحصة تفضل مكشوفة لحد ما تتحل — مفيش اختفاء
+const stillOpen = (await q(`select count(*)::int as n from lesson_coverages where status='open' and lesson_date=$1::date`, [absToday])).rows[0].n;
+check('الحصة اللي مش معيّن عليها بديل تفضل في القايمة (control > 0)', stillOpen > 0, String(stillOpen));
+
+// مفيش مدرس فاضي خالص: كل المدرسين غايبين يوم تاني
+const tomorrow = (await q(`select (($1::date + interval '1 day')::date)::text as d`, [absToday])).rows[0].d;
+const allTeachers = (await q(`select t.id from teachers t join profiles p on p.id=t.profile_id where t.status='active' and p.is_active`)).rows;
+let tomorrowUncovered = 0;
+for (const t of allTeachers) {
+  const rr = await admin('POST', '/admin/teacher-absences', { teacherId: t.id, date: tomorrow, kind: 'full_day' });
+  tomorrowUncovered += Number(rr.body?.data?.uncoveredLessons ?? 0);
+}
+check('غياب كل المدرسين بيولّد حصص مكشوفة (control > 0)', tomorrowUncovered > 0, String(tomorrowUncovered));
+const view3 = await admin('GET', `/admin/teacher-absences?date=${tomorrow}`);
+const tLessons = view3.body?.data?.lessons ?? [];
+check('لما مفيش حد فاضي: كل حصة مكشوفة بتقول «مفيش مدرس فاضي» صريحة (control > 0)',
+  tLessons.length > 0 && tLessons.every((l: any) => l.noCandidate === true && l.candidates.length === 0),
+  JSON.stringify(tLessons.slice(0, 2).map((l: any) => l.candidates.length)));
+
+// تقرير الشهر
+const month = absToday.slice(0, 7);
+const rep = await admin('GET', `/admin/teacher-absence-report?month=${month}`);
+const repRows = (rep.body?.data?.teachers ?? []).filter((t: any) => t.absence_days > 0);
+check('تقرير الشهر بيعدّ أيام الغياب (control > 0)', rep.status === 200 && repRows.length > 0, `${repRows.length}`);
+const abRow = repRows.find((t: any) => t.teacher_id === abT.id);
+check('التقرير بيعدّ الحصص اللي فاتت والمكشوفة واللي اتغطت',
+  !!abRow && abRow.lessons_missed > 0 && abRow.coverages_taken === 0 && abRow.lessons_uncovered > 0,
+  JSON.stringify(abRow ?? {}));
+const subRow = repRows.find((t: any) => t.teacher_id === subT.id);
+check('والتقرير بيحسب التغطيات اللي مدرس غطّاها', !!subRow && subRow.coverages_taken > 0, JSON.stringify(subRow ?? {}));
+
+// المدرس يسجّل غيابه بنفسه (المسار المسموح)
+const selfAbs = await teacher('POST', '/teacher/absence', { date: tomorrow, kind: 'period', periodNo: 11 });
+check('المدرس يسجّل غيابه هو = 200', selfAbs.status === 200, JSON.stringify(selfAbs.body?.error ?? {}));
+
+// إلغاء الغياب بيرجّع الحصص من القايمة
+const absId = (await q(`select id from teacher_absences where teacher_id=$1 and absence_date=$2::date`, [abT.id, absToday])).rows[0].id;
+const del = await admin('DELETE', `/admin/teacher-absences/${absId}`);
+const covLeft = (await q(`select count(*)::int as n from lesson_coverages where absence_id=$1`, [absId])).rows[0].n;
+check('إلغاء الغياب بيشيل حصصه المكشوفة', del.status === 200 && covLeft === 0, String(covLeft));
+
 // ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
 // القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
 const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
@@ -1519,8 +1659,19 @@ check('الأعلى درجة ترتيبه ١', rankOf(three, 'a').rank === 1, St
 check('المتساويان بياخدوا نفس الترتيب (٢ و٢)', rankOf(three, 'b').rank === 2 && rankOf(three, 'c').rank === 2,
   `${rankOf(three, 'b').rank}/${rankOf(three, 'c').rank}`);
 check('اللي بعدهم ترتيبه ٤ مش ٣ (التساوي بياخد مكانين)', rankOf(three, 'd').rank === 4, String(rankOf(three, 'd').rank));
-check('لو مادة واحدة غير نهائية: مفيش ترتيب خالص',
-  rankOf([mkRank('a', 90), mkRank('b', 80, false)], 'a').available === false && rankOf([mkRank('a', 90), mkRank('b', 80, false)], 'a').rank === null);
+// القاعدة الجديدة (بطلب المدير): الترتيب على المكتملين بس، والمقام بيقول الحقيقة
+const mixed = [mkRank('a', 90), mkRank('b', 80, false), mkRank('c', 70)];
+const mixedA = rankOf(mixed, 'a');
+check('طالب مكتمل جنبه طالب ناقص: الترتيب بيتحسب على المكتملين والمقام بيقول الحقيقة',
+  mixedA.available === true && mixedA.rank === 1 && mixedA.size === 2 && mixedA.incomplete === 1,
+  JSON.stringify(mixedA));
+check('اللي بعده في المكتملين ترتيبه ٢ من ٢', rankOf(mixed, 'c').rank === 2 && rankOf(mixed, 'c').size === 2,
+  JSON.stringify(rankOf(mixed, 'c')));
+const mixedB = rankOf(mixed, 'b');
+check('الطالب الناقص نفسه: مفيش ترتيب خالص', mixedB.available === false && mixedB.rank === null, JSON.stringify(mixedB));
+check('ولو كل الفصل ناقص: مفيش ترتيب لأي حد ومفيش قسمة على صفر',
+  (() => { const r = rankOf([mkRank('a', 90, false), mkRank('b', 80, false)], 'a'); return r.available === false && r.size === 0 && r.incomplete === 2; })(),
+  JSON.stringify(rankOf([mkRank('a', 90, false)], 'a')));
 check('ومع كل النتائج نهائية: الترتيب متاح', rankOf(three, 'a').available === true);
 check('طالب بنسبة null ما بياخدش ترتيب كاذب', rankOf([mkRank('a', null), mkRank('b', 70)], 'a').rank === null);
 

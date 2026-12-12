@@ -19,13 +19,14 @@ export interface ClassInfo { id: string; name: string; grade_level: number; acad
  */
 export interface SchoolHeader { name: string; address: string; phone: string }
 
-export function ResultSheet({ student, term, klass, rank, rankAvailable, classSize, printedAt, school }: {
+export function ResultSheet({ student, term, klass, rank, rankAvailable, classSize, incompleteCount = 0, printedAt, school }: {
   student: StudentResult;
   term: { id: string; name: string } | null;
   klass: ClassInfo | null;
   rank: number | null;
   rankAvailable: boolean;
   classSize: number;
+  incompleteCount?: number;
   printedAt: string;
   school?: SchoolHeader | null;
 }) {
@@ -55,7 +56,7 @@ export function ResultSheet({ student, term, klass, rank, rankAvailable, classSi
 
       <div className="mt-4 grid gap-2 text-sm sm:grid-cols-3">
         <div><span className="text-ink/50">الطالب: </span><span className="font-extrabold">{student.full_name}</span></div>
-        <div><span className="text-ink/50">الكود: </span><span dir="ltr" className="whitespace-nowrap font-bold">{student.student_code}</span></div>
+        <div className="print:hidden"><span className="text-ink/50">الكود: </span><span dir="ltr" className="whitespace-nowrap font-bold">{student.student_code}</span></div>
         <div><span className="text-ink/50">الفصل: </span><span className="font-bold">{klass?.name ?? '—'}</span></div>
         <div><span className="text-ink/50">العام الدراسي: </span><span className="font-bold">{klass?.academic_year ?? '—'}</span></div>
         <div><span className="text-ink/50">الترم: </span><span className="font-bold">{term?.name ?? '—'}</span></div>
@@ -66,6 +67,14 @@ export function ResultSheet({ student, term, klass, rank, rankAvailable, classSi
             : <span className="font-bold text-amber-800">بيتحسب بعد اكتمال النتائج</span>}
         </div>
       </div>
+
+      {rankAvailable && incompleteCount > 0 && (
+        <div className="mt-2 text-[11px] text-ink/55">
+          {incompleteCount === 1
+            ? 'طالب واحد لسه نتيجته ما اكتملتش، فالترتيب محسوب على المكتملين.'
+            : `${num(incompleteCount)} طلاب لسه نتايجهم ما اكتملتش، فالترتيب محسوب على المكتملين.`}
+        </div>
+      )}
 
       <table className="mt-4 w-full text-sm">
         <thead>

@@ -751,18 +751,26 @@ export function adminRoutes(db: Db): Router {
     const termId = req.query.termId ? String(req.query.termId) : null;
     const data = await termResults(db, classId, termId);
     const info = await classInfo(db, classId);
-    const ranks = new Map<string, number | null>();
-    for (const st of data.students) ranks.set(st.student_id, rankOf(data.students, st.student_id).rank);
-    const rankAvailable = data.students.length > 0 && data.students.every((st) => st.subjects.every((x) => x.final));
+    // الترتيب على المكتملين بس؛ المقام هو عددهم، والباقي بيتقال صريح
+    const ranks = new Map<string, { rank: number | null; available: boolean }>();
+    for (const st of data.students) {
+      const r = rankOf(data.students, st.student_id);
+      ranks.set(st.student_id, { rank: r.rank, available: r.available });
+    }
+    const probe = rankOf(data.students, data.students[0]?.student_id ?? '');
     const st1 = await getSettings(db);
     ok(res, {
       school: { name: st1.school_name ?? '', address: st1.school_address ?? '', phone: st1.school_phone ?? '' },
       term: data.term,
       class: info,
-      rankAvailable,
-      classSize: data.students.length,
+      rankAvailable: probe.size > 0,
+      classSize: probe.size,
+      incompleteCount: probe.incomplete,
       printedAt: new Date().toISOString(),
-      students: data.students.map((st) => ({ ...st, rank: rankAvailable ? ranks.get(st.student_id) ?? null : null }))
+      students: data.students.map((st) => {
+        const r = ranks.get(st.student_id);
+        return { ...st, rank: r?.available ? r.rank : null, rankAvailable: !!r?.available };
+      })
     });
   }));
 
@@ -787,6 +795,7 @@ export function adminRoutes(db: Db): Router {
       rank: rank.rank,
       rankAvailable: rank.available,
       classSize: rank.size,
+      incompleteCount: rank.incomplete,
       printedAt: new Date().toISOString()
     });
   }));

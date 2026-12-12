@@ -10,6 +10,7 @@ interface Resp {
   term: { id: string; name: string } | null;
   class: ClassInfo | null;
   rankAvailable: boolean;
+  incompleteCount?: number;
   classSize: number;
   printedAt: string;
   students: StudentResult[];
@@ -54,6 +55,7 @@ export default function ClassResultsPrint() {
                 classSize={data.classSize}
                 printedAt={data.printedAt}
                 school={data.school ?? null}
+                incompleteCount={data.incompleteCount ?? 0}
               />
             </Card>
           ))}

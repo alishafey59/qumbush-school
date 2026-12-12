@@ -36,19 +36,27 @@ export interface StudentResult {
 }
 
 /**
- * ترتيب طالب داخل فصله. ما بنحسبش ترتيب لو أي مادة عند أي طالب غير نهائية:
- * ترتيب غلط على ورقة رسمية أسوأ من مفيش ترتيب. المتساوون بياخدوا نفس الترتيب.
+ * ترتيب طالب داخل فصله.
+ *
+ * القاعدة (بعد ملاحظة المدير): الترتيب بيتحسب على **الطلاب المكتملين** بس، والمقام
+ * بيقول الحقيقة — «٤ من ٦» يعني ٦ نتايجهم كاملة. استنى كل الفصل يكمّل عشان تطبع
+ * أي ورقة كان معناه إن الميزة متعطلة في الوقت اللي المدرسة محتاجاها فيه.
+ * الطالب اللي نتيجته هو الناقصة مالهوش ترتيب خالص — مكانه «بيتحسب بعد اكتمال النتائج».
  */
 export function rankOf(
   students: { student_id: string; percent: number | null; subjects: { final: boolean }[] }[],
   studentId: string
-): { available: boolean; rank: number | null; size: number } {
-  const available = students.length > 0 && students.every((st) => st.subjects.every((x) => x.final));
-  if (!available) return { available: false, rank: null, size: students.length };
+): { available: boolean; rank: number | null; size: number; incomplete: number } {
+  const complete = (st: { subjects: { final: boolean }[] }) =>
+    st.subjects.length > 0 && st.subjects.every((x) => x.final);
+  const pool = students.filter(complete);
+  const incomplete = students.length - pool.length;
   const me = students.find((st) => st.student_id === studentId);
-  if (!me || me.percent == null) return { available: true, rank: null, size: students.length };
-  const better = students.filter((st) => (st.percent ?? -1) > (me.percent ?? -1)).length;
-  return { available: true, rank: better + 1, size: students.length };
+  if (!me || !complete(me) || me.percent == null) {
+    return { available: false, rank: null, size: pool.length, incomplete };
+  }
+  const better = pool.filter((st) => (st.percent ?? -1) > (me.percent ?? -1)).length;
+  return { available: true, rank: better + 1, size: pool.length, incomplete };
 }
 
 function gradeFor(percent: number | null, s: Record<string, any>): string {
