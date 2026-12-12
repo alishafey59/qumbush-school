@@ -5,7 +5,7 @@ import os from 'node:os';
 import { ZipArchive } from 'archiver';
 import multer from 'multer';
 import yauzl from 'yauzl';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { badRequest, isUuid, notFound, ok, wrap } from '../http.js';
@@ -1439,39 +1439,49 @@ export function adminRoutes(db: Db): Router {
 
   // ---------------- ابدأ من الصفر ----------------
   // يمسح البيانات التجريبية ويسيب حساب المدير بس. قبل المسح بياخد نسخة كاملة
-  // ويكتبها على القرص ويسجّلها في سجل العمليات، وبيقول للمدير مكانها.
+  // **في الداتابيز** (مش على القرص: على Render القرص مؤقت، فأول نشر بيمسحها
+  // والمدير يكون ضيّع بياناته وماسك لينك ميّت).
   const RESET_CONFIRM_WORD = 'من الصفر';
-  const preResetDir = () => path.join(path.dirname(path.resolve(config.storageDir)), 'pre-reset');
+  const resetBackupMaxBytes = () => Number(process.env.RESET_BACKUP_MAX_BYTES ?? 64 * 1024 * 1024);
 
-  r.get('/reset/preview', wrap(async (req, res) => {
-    requireRole(req, 'admin');
-    const rows = await db.query<{ tbl: string; n: string }>(`select tbl, n from reset_preview()`);
-    const counts: Record<string, number> = {};
-    for (const row of rows.rows) counts[row.tbl] = Number(row.n);
-    const total = Object.values(counts).reduce((a, b) => a + b, 0);
-    // دليل إن اللي في النظام تجريبي: ملف بيانات الدخول اللي بيزرعه seed.
-    const demo = fs.existsSync(path.join(path.resolve(config.pgliteDir), 'demo-credentials.txt'));
-    res.json({ ok: true, data: { counts, total, demoDataDetected: demo, confirmWord: RESET_CONFIRM_WORD } });
-  }));
+  /**
+   * ذروة الذاكرة الحقيقية (VmHWM) — الرقم اللي بيهم: أعلى استهلاك وصل له
+   * العملية، مش اللحظة الحالية. `setInterval` ما بينفّذش طول الشغل المتزامن.
+   */
+  const peakRssMb = (): number | null => {
+    try {
+      const m = /VmHWM:\s+(\d+) kB/.exec(fs.readFileSync('/proc/self/status', 'utf8'));
+      return m ? Math.round(Number(m[1]) / 1024) : null;
+    } catch { return null; }
+  };
 
-  r.post('/reset', wrap(async (req, res) => {
-    const user = requireRole(req, 'admin');
-    const confirm = String(req.body?.confirm ?? '').trim();
-    if (confirm !== RESET_CONFIRM_WORD) throw badRequest(`اكتب كلمة «${RESET_CONFIRM_WORD}» للتأكيد`);
-
-    // ١) نسخة قبل المسح، على القرص، ومكتوب في السجل إنها اتعملت
+  /**
+   * يبني نسخة كاملة في الرام. السقف بيتحسب **قبل** أي بناء (حجم JSON + مجموع
+   * أحجام الملفات من الميتاداتا)، فمسار «كبيرة أوي» بيرجع فورًا من غير ما
+   * يبني zip ولا يلمس القرص. الأول كان بيعدّ الـzip وهو بيتولّد، و`abort()`
+   * كان بيعلّق الطلب لأن `finalize()` ما بيخلصش بعد الإلغاء.
+   */
+  const buildResetBackup = async (): Promise<{ buf: Buffer | null; bytes: number; tooLarge: boolean }> => {
+    const cap = resetBackupMaxBytes();
     const settings = await getSettings(db);
     const file = await buildBackup(db, settings.school_name, { includeFiles: false });
-    const dir = preResetDir();
-    fs.mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const name = `pre-reset-${stamp}.zip`;
-    const abs = path.join(dir, name);
-    const out = fs.createWriteStream(abs);
+    const json = Buffer.from(JSON.stringify(file), 'utf8');
+    const ids = (file.tables.educational_files ?? []).map((r: any) => String(r.id)).filter(Boolean);
+    const blobTotal = ids.length
+      ? Number((await db.query<{ n: string }>(
+          `select coalesce(sum(byte_size), 0)::bigint as n from file_blobs where file_id = any($1::uuid[])`, [ids])).rows[0].n)
+      : 0;
+    const estimated = json.length + blobTotal;
+    if (estimated > cap) return { buf: null, bytes: estimated, tooLarge: true };
+
+    const chunks: Buffer[] = [];
     const zip = new ZipArchive();
-    zip.on('error', () => { try { out.destroy(); } catch { /* الملف اتقفل */ } });
-    zip.pipe(out);
-    zip.append(Buffer.from(JSON.stringify(file), 'utf8'), { name: 'backup.json' });
+    const finished = new Promise<void>((resolve, reject) => {
+      zip.on('end', () => resolve());
+      zip.on('error', reject);
+    });
+    zip.on('data', (c: Buffer) => chunks.push(c));
+    zip.append(json, { name: 'backup.json' });
     const listed = new Set<string>();
     for (const row of file.tables.educational_files ?? []) {
       const rel = String((row as any).storage_path ?? '');
@@ -1483,37 +1493,90 @@ export function adminRoutes(db: Db): Router {
       if (bytes) zip.append(Buffer.from(bytes), { name: `files/${rel}` });
     }
     await zip.finalize();
-    await new Promise<void>((resolve, reject) => { out.on('close', () => resolve()); out.on('error', reject); });
-    const bytes = fs.statSync(abs).size;
+    await finished;
+    const buf = Buffer.concat(chunks);
+    return { buf, bytes: buf.length, tooLarge: false };
+  };
 
-    // ٢) المسح
-    const counts = (await db.query<{ c: Record<string, number> }>(`select reset_school_data() as c`)).rows[0].c;
-    await logAudit(db, {
-      actorId: user.id, actorRole: 'admin', action: 'school.reset', entityType: 'school',
-      details: { backup: name, backupBytes: bytes, deleted: counts },
-      ip: clientIp(req)
-    });
+  r.get('/reset/preview', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const rows = await db.query<{ tbl: string; n: string }>(`select tbl, n from reset_preview()`);
+    const counts: Record<string, number> = {};
+    for (const row of rows.rows) counts[row.tbl] = Number(row.n);
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
+    // دليل «تجريبي» من الداتابيز نفسها (شغال على Postgres كمان، مش ملف على القرص)
+    const evidence = (await db.query<{ e: any }>(`select demo_data_evidence() as e`)).rows[0].e;
+    const backups = (await db.query(`select id, created_at, byte_size from pre_reset_list()`)).rows;
     res.json({
       ok: true,
       data: {
-        deleted: counts,
-        backup: { name, bytes, downloadUrl: `/api/admin/reset/backups/${encodeURIComponent(name)}` }
+        counts, total, confirmWord: RESET_CONFIRM_WORD,
+        demoDataDetected: Boolean(evidence?.detected), demoEvidence: evidence,
+        backupMaxBytes: resetBackupMaxBytes(),
+        backups
       }
     });
   }));
 
-  // تنزيل النسخة اللي اتاخدت قبل المسح (المدير بس، والاسم متحقق منه)
-  r.get('/reset/backups/:name', wrap(async (req, res) => {
+  r.post('/reset', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const confirm = String(req.body?.confirm ?? '').trim();
+    if (confirm !== RESET_CONFIRM_WORD) throw badRequest(`اكتب كلمة «${RESET_CONFIRM_WORD}» للتأكيد`);
+
+    // ١) النسخة. لو عدّت السقف: **ما بنمسحش**، وبنقول للمدير ينزّل نسخة الأول.
+    const rssBefore = peakRssMb();
+    const built = await buildResetBackup();
+    if (built.tooLarge || !built.buf) {
+      await logAudit(db, {
+        actorId: user.id, actorRole: 'admin', action: 'school.reset_blocked', entityType: 'school',
+        details: { reason: 'backup_too_large', bytes: built.bytes, cap: resetBackupMaxBytes() }, ip: clientIp(req)
+      });
+      return res.json({
+        ok: true,
+        data: {
+          wiped: false, reason: 'backup_too_large', bytes: built.bytes, maxBytes: resetBackupMaxBytes(),
+          message: 'النسخة الاحتياطية أكبر من الحد، فما اتمسحش حاجة. نزّل نسخة كاملة من «تنزيل نسخة احتياطية» الأول، وبعدين ارجع امسح.'
+        }
+      });
+    }
+    const sha = createHash('sha256').update(built.buf).digest('hex');
+    const backupId = String((await db.query<{ id: string }>(`select pre_reset_store($1, $2) as id`, [built.buf, sha])).rows[0].id);
+
+    // ٢) المسح
+    const counts = (await db.query<{ c: Record<string, number> }>(`select reset_school_data() as c`)).rows[0].c;
+    const rssAfter = peakRssMb();
+    console.log(`[reset] النسخة ${Math.round(built.buf.length / 1024)} كيلوبايت · ذروة الرام ${rssBefore}→${rssAfter} ميجا (+${(rssAfter ?? 0) - (rssBefore ?? 0)})`);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'school.reset', entityType: 'school',
+      details: { backupId, backupBytes: built.buf.length, backupSha256: sha, deleted: counts }, ip: clientIp(req)
+    });
+    res.json({
+      ok: true,
+      data: {
+        wiped: true,
+        deleted: counts,
+        backup: {
+          id: backupId, bytes: built.buf.length, sha256: sha,
+          downloadUrl: `/api/admin/reset/backups/${backupId}`
+        },
+        peakRssMb: { before: rssBefore, after: rssAfter }
+      }
+    });
+  }));
+
+  // تنزيل نسخة ما قبل المسح من الداتابيز (المدير بس)
+  r.get('/reset/backups/:id', wrap(async (req, res) => {
     requireRole(req, 'admin');
-    const name = String(req.params.name ?? '');
-    if (!/^pre-reset-[0-9A-Za-z._-]+\.zip$/.test(name)) throw badRequest('اسم ملف غير صالح');
-    const abs = path.join(preResetDir(), name);
-    if (!fs.existsSync(abs)) throw notFound('النسخة دي مش موجودة على السيرفر');
+    const id = String(req.params.id ?? '');
+    if (!isUuid(id)) throw badRequest('معرّف غير صالح');
+    const row = await db.query<{ data: Buffer | null }>(`select pre_reset_fetch($1) as data`, [id]);
+    const bytes = row.rows[0]?.data;
+    if (!bytes) throw notFound('النسخة دي مش موجودة');
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="pre-reset-${id.slice(0, 8)}.zip"`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    fs.createReadStream(abs).pipe(res);
+    res.end(Buffer.from(bytes));
   }));
 
   // فحص الملف قبل الاسترجاع: المدير يشوف إيه اللي جوّاه ويأكد، والداتابيز ما اتلمستش

@@ -100,8 +100,8 @@ export default function AdminSettings() {
     try {
       const r = await api.post<any>('/admin/reset', { confirm: 'من الصفر' });
       setResetResult(r);
-      setResetPreview(null); setResetWord('');
-      setToast('تم البدء من الصفر');
+      if (r.wiped) { setResetPreview(null); setResetWord(''); setToast('تم البدء من الصفر'); }
+      else setErr(r.message ?? 'ما اتمسحش حاجة');
     } catch (e: any) { setErr(e.message ?? 'تعذّر المسح'); }
     finally { setResetBusy(false); }
   };
@@ -232,7 +232,7 @@ export default function AdminSettings() {
                 </span>
               </div>
             </Field>
-            <Field label="للتأكيد اكتب كلمة: استرجاع" hint="مش زرار. لازم تكتب الكلمة بنفسك">
+            <Field label="للتأكيد اكتب كلمة: استرجاع" hint="اكتب الكلمة بنفسك، الزرار مايشتغلش من غيرها">
               <input className="input" value={confirmWord} onChange={(e) => setConfirmWord(e.target.value)} placeholder="استرجاع" />
             </Field>
           </div>
@@ -272,7 +272,10 @@ export default function AdminSettings() {
           {resetPreview && (
             <div className="mt-3 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold leading-6 text-slate-800">
               {resetPreview.demoDataDetected ? (
-                <span className="text-amber-800">البيانات اللي في النظام دلوقتي تجريبية — فيها {resetPreview.counts.students ?? 0} طالب بأسماء وهمية و{resetPreview.counts.profiles ?? 0} حساب غير المدير.</span>
+                <span className="text-amber-800">
+                  البيانات اللي في النظام دلوقتي تجريبية — فيها {resetPreview.counts.students ?? 0} طالب بأسماء وهمية و{resetPreview.counts.profiles ?? 0} حساب غير المدير.
+                  {' '}(الدليل: {resetPreview.demoEvidence?.marker ? 'علامة الـseed' : resetPreview.demoEvidence?.forcedPasswordChange > 0 ? `${resetPreview.demoEvidence.forcedPasswordChange} حساب بكلمة سر مبدئية` : `${resetPreview.demoEvidence?.demoNames ?? 0} اسم فيه «تجربة»`})
+                </span>
               ) : (
                 <span className="text-red-700">مفيش علامة إن البيانات تجريبية. راجع الأرقام دي كويس قبل ما تمسح: فيها {resetPreview.counts.students ?? 0} طالب و{resetPreview.counts.profiles ?? 0} حساب.</span>
               )}
@@ -284,19 +287,22 @@ export default function AdminSettings() {
             </div>
           )}
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="للتأكيد اكتب كلمة: من الصفر" hint="مش زرار. لازم تكتب الكلمة بنفسك">
+            <Field label="للتأكيد اكتب كلمة: من الصفر" hint="اكتب الكلمة بنفسك، الزرار مايشتغلش من غيرها">
               <input className="input" value={resetWord} onChange={(e) => setResetWord(e.target.value)} placeholder="من الصفر" />
             </Field>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button type="button" className="btn-primary bg-red-700 hover:bg-red-800" onClick={doReset} disabled={resetBusy}>
-              {resetBusy ? 'جارٍ المسح…' : 'امسح البيانات التجريبية'}
+              {resetBusy ? 'جارٍ المسح…' : 'امسح كل البيانات'}
             </button>
-            {resetResult && (
+            {resetResult?.wiped && (
               <span className="text-xs font-bold text-emerald-700">
-                تم. النسخة اللي اتاخدت قبل المسح: {Math.round((resetResult.backup.bytes / 1024) * 10) / 10} كيلوبايت —
-                <a className="underline" href={resetResult.backup.downloadUrl}>نزّلها هنا</a> واحفظها برّه السيرفر.
+                تم. النسخة اللي اتاخدت قبل المسح محفوظة في النظام ({Math.round((resetResult.backup.bytes / 1024) * 10) / 10} كيلوبايت) —
+                <a className="underline" href={resetResult.backup.downloadUrl}>نزّلها هنا</a> واحفظها برّه السيرفر كمان.
               </span>
+            )}
+            {resetResult && resetResult.wiped === false && (
+              <span className="text-xs font-bold text-red-700">{resetResult.message}</span>
             )}
           </div>
         </Card>

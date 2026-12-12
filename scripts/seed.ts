@@ -77,7 +77,9 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
   let tn = 0;
   for (const [fullName, username, subj, classNames] of teacherDefs) {
     tn++;
-    const p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password, phone) values ('teacher',$1,$2,$3,true,$4) returning id`,
+    // علامة إن اللي في القاعدة تجريبي — بيقراها زرار «ابدأ من الصفر»
+await q(`insert into settings (key, value) values ('demo_seeded', 'true'::jsonb) on conflict (key) do update set value = 'true'::jsonb`);
+const p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password, phone) values ('teacher',$1,$2,$3,true,$4) returning id`,
       [fullName, username, hashSecret(staffPass(username)), `0100000${String(tn).padStart(4, '0')}`]);
     const t = await q(`insert into teachers (profile_id, employee_no, phone) values ($1,$2,$3) returning id`,
       [p.id, `T-${String(tn).padStart(3, '0')}`, `0100000${String(tn).padStart(4, '0')}`]);

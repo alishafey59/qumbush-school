@@ -20,7 +20,9 @@ export const BACKUP_VERSION = 1;
 export const RESTORE_CONFIRM_WORD = 'استرجاع';
 
 /** جداول لا تُنقل: الترحيلات تُدار بالكود، والجلسات رموز مؤقتة لا بيانات مدرسة. */
-const SKIP_TABLES = new Set(['schema_migrations', 'sessions']);
+// نسخ «ما قبل المسح» مش جزء من بيانات المدرسة: لو دخلت النسخة، الاسترجاع
+// بيفرّغها ويمسح نسخ الأمان اللي المدير معتمد عليها.
+const SKIP_TABLES = new Set(['schema_migrations', 'sessions', 'pre_reset_backups']);
 
 /** أعمدة بيانات دخول: لا تُصدَّر ولا تُسترجَع من الملف. */
 const SECRET_COLUMNS: Record<string, string[]> = {

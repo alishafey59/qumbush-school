@@ -2109,6 +2109,43 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
     restored.students === before.students && restored.grades === before.grades && restored.students > 0,
     `${JSON.stringify(restored)} vs ${JSON.stringify(before)}`);
   fs.rmSync(preZip, { force: true });
+
+  // النسخة محفوظة في الداتابيز مش على القرص (القرص على Render مؤقت).
+  // الاسترجاع اللي فوق بيمسح الجلسات، فبنعيد الدخول الأول.
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const admB = client();
+  const admBLogin = await admB('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير بعد الاسترجاع', admBLogin.status === 200, String(admBLogin.status));
+  const prevAfter = await admB('GET', '/admin/reset/preview');
+  const savedBackups = prevAfter.body?.data?.backups ?? [];
+  const ourBackup = savedBackups.find((b: any) => b.id === reset.body?.data?.backup?.id);
+  check('نسخة ما قبل المسح محفوظة في الداتابيز (صف بحجم حقيقي > 1 كيلو)',
+    !!ourBackup && Number(ourBackup.byte_size) > 1000, JSON.stringify(savedBackups).slice(0, 200));
+
+  // أقصى ٣ نسخ محفوظة، والأقدم بيتشال
+  const admProf2 = (await q(`select id from profiles where username = 'admin'`)).rows[0].id;
+  const idsBefore = savedBackups.map((b: any) => b.id);
+  for (let i = 0; i < 3; i++) {
+    await dbContext.run({ profileId: admProf2 }, () =>
+      db.query(`select pre_reset_store($1, $2)`, [Buffer.from(`dummy-${i}`), `sha-${i}`]));
+  }
+  const afterThree = (await admB('GET', '/admin/reset/preview')).body?.data?.backups ?? [];
+  check('الاحتفاظ بأحدث ٣ نسخ بس (والأقدم بيتشال)',
+    afterThree.length === 3 && !afterThree.some((b: any) => idsBefore.includes(b.id)),
+    JSON.stringify(afterThree.map((b: any) => b.id.slice(0, 8))));
+
+  // النسخة الكبيرة: ما بنمسحش، وبنقول للمدير ينزّل نسخة الأول
+  const beforeTooLarge = Number((await q(`select count(*)::int as n from students`)).rows[0].n);
+  process.env.RESET_BACKUP_MAX_BYTES = '2000';
+  const tooLarge = await admB('POST', '/admin/reset', { confirm: 'من الصفر' });
+  delete process.env.RESET_BACKUP_MAX_BYTES;
+  check('نسخة أكبر من السقف: ما اتمسحش حاجة، وردّ مفهوم',
+    tooLarge.status === 200 && tooLarge.body?.data?.wiped === false && String(tooLarge.body?.data?.message ?? '').includes('نزّل'),
+    JSON.stringify(tooLarge.body?.data ?? {}).slice(0, 200));
+  const afterTooLarge = Number((await q(`select count(*)::int as n from students`)).rows[0].n);
+  check('والطلاب زي ما هم بعد الرفض (control > 0)', afterTooLarge === beforeTooLarge && afterTooLarge > 0, `${beforeTooLarge}→${afterTooLarge}`);
+  check('والرفض ده مسجّل في سجل العمليات',
+    Number((await q(`select count(*)::int as n from audit_logs where action = 'school.reset_blocked'`)).rows[0].n) === 1);
 }
 
 // ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------
