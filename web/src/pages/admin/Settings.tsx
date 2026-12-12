@@ -87,7 +87,7 @@ export default function AdminSettings() {
     if (!restoreFile) { setErr('اختر ملف النسخة أولًا'); return; }
     if (confirmWord.trim() !== 'استرجاع') { setErr('اكتب كلمة «استرجاع» في خانة التأكيد'); return; }
     if (!downloadedBackup) { setErr('نزّل نسخة احتياطية من الوضع الحالي الأول — دي شبكة الأمان لو الملف غلط'); return; }
-    if (!window.confirm('هيتم مسح بيانات المدرسة الحالية كلها واستبدالها ببيانات الملف. متأكد؟')) return;
+    if (!window.confirm('هيتم مسح بيانات المدرسة الحالية كلها واستبدالها ببيانات الملف.\n\nوهتخرج من النظام بعد الاسترجاع، وهتحتاج تسجّل دخول تاني. متأكد؟')) return;
     setRestoreBusy(true); setErr(''); setRestoreMsg('');
     try {
       const fd = new FormData();

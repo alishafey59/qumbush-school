@@ -273,10 +273,13 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
         // الملف المؤقت بيقرأ هنا لوحده، فمفيش أكثر من ملف واحد في الرام.
         const bytes = f.path ? fs.readFileSync(f.path) : Buffer.from(String(f.base64 ?? ''), 'base64');
         fs.writeFileSync(abs, bytes);
-        // والمكان الحقيقي بقى الداتابيز: نرجّعها للجدول كمان
-        const fid = await db.query(`select id from educational_files where storage_path = $1 limit 1`, [rel]);
+        // والمكان الحقيقي بقى الداتابيز: نرجّعها للجدول كمان.
+        // **لازم `tx` مش `db`**: `db.query` بياخد اتصال تاني من الـpool، والاتصال
+        // ده يستنى أقفال الجداول اللي المعاملة نفسها ماسكاها (بعد الـtruncate)
+        // = جمود أبدي. أي استعلام جوه الدالة دي يبقى على `tx`، من غير استثناء.
+        const fid = await tx.query(`select id from educational_files where storage_path = $1 limit 1`, [rel]);
         if (fid.rows[0] && bytes.length) {
-          await db.query(`select store_file_blob($1, $2)`, [fid.rows[0].id, bytes]);
+          await tx.query(`select store_file_blob($1, $2)`, [fid.rows[0].id, bytes]);
         }
         files++;
       }

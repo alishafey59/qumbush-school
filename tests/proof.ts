@@ -18,6 +18,7 @@ import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import { notify } from '../server/src/notify.js';
 import { rankOf } from '../server/src/results.js';
+import { buildBackup, restoreBackup } from '../server/src/backup.js';
 import * as XLSX from 'xlsx';
 import * as archiverNs from 'archiver';
 import yauzl from 'yauzl';
@@ -2051,6 +2052,54 @@ check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
   clientIp(fakeReq('2606:4700:10::1', { 'cf-connecting-ip': '203.0.113.10' })) === '203.0.113.10');
 check('ونفس الحاجة مع TRUST_PROXY=1: XFF لسه مش مؤثر',
   (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); delete process.env.TRUST_PROXY; return v; })() === '41.33.10.7');
+
+// الاسترجاع لما يبقى فيه ملفات: الجمد اللي حصل على الحي.
+// السبب: `db.query` جوه المعاملة بياخد اتصال تاني من الـpool، والاتصال ده يستنى
+// أقفال الجداول اللي المعاملة ماسكاها = جمود أبدي. في PGlite الاتصال واحد فالجمود
+// ما بيظهرش، فبنلفّ db في بروكسي بيرمي على أي `query` بره `tx` — كده الغلطة
+// بتتكشف هنا قبل الحي. ومهلة زمنية عشان أي تعليق يفشل بدل ما يعلّق الجولة.
+{
+  const adminProf = (await q(`select id from profiles where username = 'admin'`)).rows[0]?.id;
+  const payload = await dbContext.run({ profileId: null, asOwner: true }, () => buildBackup(db, 'مدرسة قمبش الثانوية المشتركة', { includeFiles: true }));
+  check('شاهد: النسخة فيها ملف واحد على الأقل (الشرط اللي بيفجّر الجمود)', (payload.files?.length ?? 0) > 0, String(payload.files?.length));
+  const blobsBefore = Number((await q(`select count(*)::int as n from file_blobs`)).rows[0].n);
+
+  const poolCalls: string[] = [];
+  const spied = new Proxy(db as any, {
+    get(t: any, k: string | symbol) {
+      if (k === 'query' || k === 'exec') {
+        return (...args: any[]) => {
+          poolCalls.push(String(args[0]).slice(0, 60));
+          return (t as any)[k](...args);
+        };
+      }
+      const v = (t as any)[k];
+      return typeof v === 'function' ? v.bind(t) : v;
+    }
+  });
+  const withTimeout = <T,>(p: Promise<T>, ms: number, what: string) => Promise.race([
+    p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`تعليق: ${what} عدّى ${ms / 1000} ثانية`)), ms).unref?.())
+  ]);
+  let restoreErr = '';
+  try {
+    await withTimeout(
+      dbContext.run({ profileId: adminProf }, () => restoreBackup(spied, payload)),
+      90_000, 'استرجاع نسخة فيها ملفات');
+  } catch (e: any) { restoreErr = e?.message ?? String(e); }
+  check('استرجاع نسخة فيها ملفات بيخلص (مش بيتعلّق) والنتيجة ٢٠٠', restoreErr === '', restoreErr);
+  check('ولا استعلام واحد جوه الاسترجاع على اتصال الـpool (كله على tx)', poolCalls.length === 0, poolCalls.join(' | '));
+  // شاهد موجب: الفخ نفسه بيصطاد فعلًا. من غير ده، فحص «صفر نداءات» ممكن يعدّي
+  // لأن البروكسي مش شغال أصلًا.
+  await dbContext.run({ profileId: null, asOwner: true }, () => spied.query('select 1'));
+  check('والفخ بيصطاد فعلًا (نداء واحد على الـpool = اتسجّل)', poolCalls.length === 1, String(poolCalls.length));
+  const blobsAfter = Number((await q(`select count(*)::int as n from file_blobs`)).rows[0].n);
+  const blobSum = Number((await q(`select coalesce(sum(byte_size),0)::int as n from file_blobs`)).rows[0].n);
+  check('وبايتات الملفات رجعت للداتابيز فعلًا (control: عدد > 0 وحجم > 0)',
+    blobsAfter > 0 && blobSum > 0 && blobsAfter >= blobsBefore, `${blobsBefore}→${blobsAfter} · ${blobSum} بايت`);
+  const oneBlob = (await q(`select f.id, f.storage_path from educational_files f join file_blobs b on b.file_id = f.id limit 1`)).rows[0];
+  const bytesBack = oneBlob ? (await q(`select length(file_blob($1))::int as n from educational_files where id = $1`, [oneBlob.id])).rows[0]?.n : 0;
+  check('ومحتوى ملف بعينه رجع بالبايت (مش صف فاضي)', Number(bytesBack) > 0, `${oneBlob?.storage_path ?? '—'} · ${bytesBack}`);
+}
 
 // Neon: مش superuser → مفيش session_replication_role. بنحاكي الحالة دي بالكامل
 // (نفس المسار اللي بيرجّع 500 على الحي): الاسترجاع لازم ينجح من غير الفلاج،
