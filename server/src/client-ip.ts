@@ -3,13 +3,14 @@
  * وحقل `ip` في سجل العمليات وطلبات الاستعادة.
  *
  * القاعدة:
+ *  0. الثقة في الوكيل بتتقرا من `config.trustProxy` وبس (مصدر واحد).
  *  1. `CF-Connecting-IP` تُصدَّق **فقط** لو الاتصال نفسه جاي من نطاق Cloudflare
  *     (يعني العنوان اللي بيتكلم معانا فعليًا واحد من نطاقاتهم). لو حد وصّل
  *     للخادم مباشرة وكتب الهيدر بنفسه، الهيدر بيتجاهَل.
  *  2. الفولباك هو `req.socket.remoteAddress` — عنوان الـTCP الحقيقي.
  *  3. `X-Forwarded-For` بيتصدّق **بشرطين مع بعض**: الاتصال نفسه جاي من عنوان
  *     داخلي (يعني إحنا ورا وكيل داخلي زي راوتر Render، مش قدام العميل)،
- *     و`TRUST_PROXY=1` (وده الافتراضي في الإنتاج). اتصال مباشر من عنوان عام
+ *     و`config.trustProxy > 0` (افتراضيًا ١ في الإنتاج). اتصال مباشر من عنوان عام
  *     بيهمل الهيدر تمامًا — اتجرّب: بعد ما اتقفل الـIP، ٣ محاولات بـXFF مختلف
  *     كل مرة عدّت (401) والقفل اتحايل عليه.
  *
@@ -20,6 +21,8 @@
  * نطاقات Cloudflare: https://www.cloudflare.com/ips/ — تُحدَّث نادرًا.
  * لو الموقع مش خلف Cloudflare، اضبط TRUSTED_PROXY_IPS بنطاقات الـproxy بتاعك.
  */
+
+import { config } from './config.js';
 
 const CF_V4 = [
   '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
@@ -124,7 +127,7 @@ const firstPublicHop = (xff: unknown): string | null => {
  *  1. الاتصال نفسه جاي من نطاق Cloudflare → `CF-Connecting-IP`، ولو مش موجود
  *     أول عنوان عام في XFF.
  *  2. الاتصال نفسه جاي من عنوان **داخلي** (راوتر Render/وكيل محلي) والوكيل
- *     موثوق (`TRUST_PROXY` مش `0`) → `CF-Connecting-IP`، ولو مش موجود أول عنوان
+ *     موثوق (`config.trustProxy > 0`) → `CF-Connecting-IP`، ولو مش موجود أول عنوان
  *     **عام** في XFF بعد استبعاد الداخلية. سبب الاستبعاد: سلسلة زي
  *     `::1, 10.0.0.5, 197.61.20.5` كانت زمان بترجع `::1`، فيصير كل الناس
  *     بیتحسبوا على عنوان واحد (ده اللي قفل المدرسة على الحي).
@@ -141,11 +144,10 @@ export function clientIp(req: any): string | null {
 
   if (isTrustedProxy(peer)) return (cf ?? fromChain ?? peer ?? '').slice(0, 64) || null;
 
-  // TRUST_PROXY=0 يقفل الثقة صراحةً؛ أي قيمة تانية (1، 3، …) أو الإنتاج = موثوق.
-  // عدد الـhops مالوش دخل: القرار على نوع عنوان الـpeer مش على عدّاد.
-  const trustProxy = process.env.TRUST_PROXY !== '0'
-    && (process.env.TRUST_PROXY !== undefined || process.env.NODE_ENV === 'production');
-  if (trustProxy && isPrivateAddress(peer)) {
+  // قرار الثقة **مكان واحد**: `config.trustProxy` (اللي بيتقرا من TRUST_PROXY في
+  // config.ts وبس). الملف ده مايقراش الـenv بنفسه، عشان مايبقاش فيه مصدرين
+  // ممكن يتناقضوا. وعدد الـhops مالوش دخل: القرار على نوع عنوان الـpeer.
+  if (config.trustProxy > 0 && isPrivateAddress(peer)) {
     return (cf ?? fromChain ?? peer ?? '').slice(0, 64) || null;
   }
 

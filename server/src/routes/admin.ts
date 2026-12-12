@@ -1437,6 +1437,85 @@ export function adminRoutes(db: Db): Router {
     await zip.finalize();
   }));
 
+  // ---------------- ابدأ من الصفر ----------------
+  // يمسح البيانات التجريبية ويسيب حساب المدير بس. قبل المسح بياخد نسخة كاملة
+  // ويكتبها على القرص ويسجّلها في سجل العمليات، وبيقول للمدير مكانها.
+  const RESET_CONFIRM_WORD = 'من الصفر';
+  const preResetDir = () => path.join(path.dirname(path.resolve(config.storageDir)), 'pre-reset');
+
+  r.get('/reset/preview', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const rows = await db.query<{ tbl: string; n: string }>(`select tbl, n from reset_preview()`);
+    const counts: Record<string, number> = {};
+    for (const row of rows.rows) counts[row.tbl] = Number(row.n);
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
+    // دليل إن اللي في النظام تجريبي: ملف بيانات الدخول اللي بيزرعه seed.
+    const demo = fs.existsSync(path.join(path.resolve(config.pgliteDir), 'demo-credentials.txt'));
+    res.json({ ok: true, data: { counts, total, demoDataDetected: demo, confirmWord: RESET_CONFIRM_WORD } });
+  }));
+
+  r.post('/reset', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const confirm = String(req.body?.confirm ?? '').trim();
+    if (confirm !== RESET_CONFIRM_WORD) throw badRequest(`اكتب كلمة «${RESET_CONFIRM_WORD}» للتأكيد`);
+
+    // ١) نسخة قبل المسح، على القرص، ومكتوب في السجل إنها اتعملت
+    const settings = await getSettings(db);
+    const file = await buildBackup(db, settings.school_name, { includeFiles: false });
+    const dir = preResetDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const name = `pre-reset-${stamp}.zip`;
+    const abs = path.join(dir, name);
+    const out = fs.createWriteStream(abs);
+    const zip = new ZipArchive();
+    zip.on('error', () => { try { out.destroy(); } catch { /* الملف اتقفل */ } });
+    zip.pipe(out);
+    zip.append(Buffer.from(JSON.stringify(file), 'utf8'), { name: 'backup.json' });
+    const listed = new Set<string>();
+    for (const row of file.tables.educational_files ?? []) {
+      const rel = String((row as any).storage_path ?? '');
+      const id = String((row as any).id ?? '');
+      if (!rel || !id || listed.has(rel)) continue;
+      listed.add(rel);
+      const blob = await db.query<{ data: Buffer | null }>(`select file_blob($1) as data`, [id]);
+      const bytes = blob.rows[0]?.data;
+      if (bytes) zip.append(Buffer.from(bytes), { name: `files/${rel}` });
+    }
+    await zip.finalize();
+    await new Promise<void>((resolve, reject) => { out.on('close', () => resolve()); out.on('error', reject); });
+    const bytes = fs.statSync(abs).size;
+
+    // ٢) المسح
+    const counts = (await db.query<{ c: Record<string, number> }>(`select reset_school_data() as c`)).rows[0].c;
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'school.reset', entityType: 'school',
+      details: { backup: name, backupBytes: bytes, deleted: counts },
+      ip: clientIp(req)
+    });
+    res.json({
+      ok: true,
+      data: {
+        deleted: counts,
+        backup: { name, bytes, downloadUrl: `/api/admin/reset/backups/${encodeURIComponent(name)}` }
+      }
+    });
+  }));
+
+  // تنزيل النسخة اللي اتاخدت قبل المسح (المدير بس، والاسم متحقق منه)
+  r.get('/reset/backups/:name', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const name = String(req.params.name ?? '');
+    if (!/^pre-reset-[0-9A-Za-z._-]+\.zip$/.test(name)) throw badRequest('اسم ملف غير صالح');
+    const abs = path.join(preResetDir(), name);
+    if (!fs.existsSync(abs)) throw notFound('النسخة دي مش موجودة على السيرفر');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(abs).pipe(res);
+  }));
+
   // فحص الملف قبل الاسترجاع: المدير يشوف إيه اللي جوّاه ويأكد، والداتابيز ما اتلمستش
   r.post('/backup/inspect', (req, res, next) => {
     uploadZip.single('backup')(req, res, (err: any) => next(err ? badRequest('تعذّر قراءة الملف المرفوع') : undefined));

@@ -25,6 +25,7 @@ import yauzl from 'yauzl';
 import { clientIp, isTrustedProxy } from '../server/src/client-ip.js';
 import type { AddressInfo } from 'node:net';
 
+const baseTrust = config.trustProxy; // قيمة الثقة وقت الإقلاع — الفحوص بتغيّرها وترجّعها
 let pass = 0, fail = 0;
 const failures: string[] = [];
 function check(name: string, ok: boolean, detail = '') {
@@ -1989,7 +1990,7 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
 // ملاحظة: كل محاولة باسم مستخدم مختلف، لأن قفل **الاسم** حاجة تانية (٥ غلطات
 // على نفس الاسم بتقفله لأي IP) وهنا بنعزل عدّاد العنوان.
 {
-  process.env.TRUST_PROXY = '1';
+  config.trustProxy = 1;
   await q(`delete from throttle_counters where key like 'login:ip:%'`);
   await q(`delete from login_attempts where identifier like 'staff:no-such-ip-%'`);
   let n = 0;
@@ -2021,7 +2022,7 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
     chainKeys.length === 1 && chainKeys[0] === 'login:ip:41.65.9.9', JSON.stringify(chainKeys));
   // ووكيل مش موثوق (TRUST_PROXY مش متظبط في التطوير): الـXFF بيترمي، والعدّاد
   // بيتحسب على عنوان الاتصال نفسه — يعني اللي بيكتب XFF بنفسه مايختارش عنوانه.
-  delete process.env.TRUST_PROXY;
+  config.trustProxy = baseTrust;
   await q(`delete from throttle_counters where key like 'login:ip:%'`);
   await tryFrom('41.65.7.7');
   const spoofKeys = (await q(`select key from throttle_counters where key like 'login:ip:%'`)).rows.map((r: any) => r.key);
@@ -2029,6 +2030,85 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
     spoofKeys.length === 1 && !spoofKeys[0].includes('41.65.7.7'), JSON.stringify(spoofKeys));
   await q(`delete from throttle_counters where key like 'login:ip:%'`);
   await q(`delete from login_attempts where identifier like 'staff:no-such-ip-%'`);
+}
+
+// ---------- 39-ج) ابدأ من الصفر ----------
+// يمسح البيانات التجريبية ويسيب المدير بس، **بعد** ما ياخد نسخة كاملة.
+// الفحص بيثبت: اللي المفروض يتمسح اتمسح، اللي المفروض يفضل فضل، والنسخة
+// اللي اتاخدت قبل المسح بترجّع الداتابيز تاني (يعني النسخة مش ديكور).
+{
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const adm = client();
+  const admLogin = await adm('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير قبل فحص «ابدأ من الصفر»', admLogin.status === 200, String(admLogin.status));
+  const t2 = client();
+  await staffLogin(t2, 't.salah');
+
+  const before = (await q(`select
+      (select count(*) from students)::int as students,
+      (select count(*) from teachers)::int as teachers,
+      (select count(*) from classes)::int as classes,
+      (select count(*) from grades)::int as grades,
+      (select count(*) from guardians)::int as guardians,
+      (select count(*) from profiles)::int as profiles,
+      (select count(*) from audit_logs)::int as audit`)).rows[0];
+
+  check('المدرس ممنوع من «ابدأ من الصفر» = 403', (await t2('POST', '/admin/reset', { confirm: 'من الصفر' })).status === 403);
+  check('والمدرس ممنوع من المعاينة = 403', (await t2('GET', '/admin/reset/preview')).status === 403);
+  check('وبلا جلسة مرفوض (401/403)', [401, 403].includes((await fetch(`${BASE}/admin/reset/preview`)).status),
+  String((await fetch(`${BASE}/admin/reset/preview`)).status));
+
+  const prev = await adm('GET', '/admin/reset/preview');
+  check('المعاينة بتحسب اللي هيتمسح (control: طلاب > 0 ودرجات > 0)',
+    prev.status === 200 && Number(prev.body?.data?.counts?.students ?? 0) > 0 && Number(prev.body?.data?.counts?.grades ?? 0) > 0,
+    JSON.stringify(prev.body?.data?.counts ?? {}).slice(0, 200));
+  check('والمعاينة بتقول إن البيانات تجريبية (ملف بيانات الدخول موجود)',
+    prev.body?.data?.demoDataDetected === true, String(prev.body?.data?.demoDataDetected));
+
+  const wrongWord = await adm('POST', '/admin/reset', { confirm: 'امسح' });
+  check('بكلمة تأكيد غلط مرفوض = 400', wrongWord.status === 400, String(wrongWord.status));
+  const stillThere = Number((await q(`select count(*)::int as n from students`)).rows[0].n);
+  check('والرفض ما لمسش البيانات (control: الطلاب زي ما هم)', stillThere === before.students, `${stillThere} vs ${before.students}`);
+
+  const reset = await adm('POST', '/admin/reset', { confirm: 'من الصفر' });
+  check('«ابدأ من الصفر» بكلمة التأكيد بينجح = 200', reset.status === 200, JSON.stringify(reset.body?.error ?? {}));
+  const after = (await q(`select
+      (select count(*) from students)::int as students,
+      (select count(*) from teachers)::int as teachers,
+      (select count(*) from classes)::int as classes,
+      (select count(*) from grades)::int as grades,
+      (select count(*) from guardians)::int as guardians,
+      (select count(*) from profiles)::int as profiles,
+      (select count(*) from audit_logs)::int as audit`)).rows[0];
+  check('الطلاب والمدرسين والفصول والدرجات وأولياء الأمور اتمسحوا',
+    after.students === 0 && after.teachers === 0 && after.classes === 0 && after.grades === 0 && after.guardians === 0,
+    JSON.stringify(after));
+  check('وحساب المدير فضل (control: بروفايل واحد بدور admin)',
+    after.profiles === 1 && (await q(`select role from profiles limit 1`)).rows[0]?.role === 'admin', JSON.stringify(after));
+  check('وإعدادات المدرسة فضلت', Number((await q(`select count(*)::int as n from settings`)).rows[0].n) > 0);
+  check('وسجل العمليات فضل وكبر (control: > 0 وفيه سطر المسح)',
+    after.audit >= before.audit && Number((await q(`select count(*)::int as n from audit_logs where action = 'school.reset'`)).rows[0].n) === 1,
+    `${before.audit}→${after.audit}`);
+  check('وجلسة المدير فضلت شغالة بعد المسح (مايتقفلش برّه في نص العملية)',
+    (await adm('GET', '/admin/dashboard')).status === 200);
+  check('والنسخة اللي اتاخدت قبل المسح متسجّلة في السجل بحجمها',
+    Number(reset.body?.data?.backup?.bytes ?? 0) > 0, String(reset.body?.data?.backup?.bytes));
+
+  // النسخة نفسها: تتنزّل، وتترجع، والبيانات ترجع زي ما كانت
+  const dl = await fetch(`${BASE}${String(reset.body.data.backup.downloadUrl).replace(/^\/api/, '')}`, { headers: { cookie: adm.cookie() } });
+  const bytesBuf = Buffer.from(await dl.arrayBuffer());
+  check('ونسخة ما قبل المسح بتتنزّل فعليًا (zip فيه بايتات)', dl.status === 200 && bytesBuf.length > 1000, `${dl.status} · ${bytesBuf.length}`);
+  const preZip = path.join('/tmp', `pre-reset-${Date.now()}.zip`);
+  fs.writeFileSync(preZip, bytesBuf);
+  const backRestore = await restoreWith(adm, preZip, 'استرجاع');
+  check('والنسخة دي بترجّع المدرسة تاني = 200', backRestore.status === 200, JSON.stringify(backRestore.body?.error ?? {}));
+  const restored = (await q(`select
+      (select count(*) from students)::int as students,
+      (select count(*) from grades)::int as grades`)).rows[0];
+  check('والطلاب والدرجات رجعوا لعددهم قبل المسح (control: > 0)',
+    restored.students === before.students && restored.grades === before.grades && restored.students > 0,
+    `${JSON.stringify(restored)} vs ${JSON.stringify(before)}`);
+  fs.rmSync(preZip, { force: true });
 }
 
 // ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------
@@ -2103,7 +2183,7 @@ check('IPv4-داخل-IPv6 بيتفكّك',
 check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
   clientIp(fakeReq('2606:4700:10::1', { 'cf-connecting-ip': '203.0.113.10' })) === '203.0.113.10');
 check('ونفس الحاجة مع TRUST_PROXY=1: XFF لسه مش مؤثر',
-  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); delete process.env.TRUST_PROXY; return v; })() === '41.33.10.7');
+  (() => { config.trustProxy = 1; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); config.trustProxy = baseTrust; return v; })() === '41.33.10.7');
 
 // الاسترجاع لما يبقى فيه ملفات: الجمد اللي حصل على الحي.
 // السبب: `db.query` جوه المعاملة بياخد اتصال تاني من الـpool، والاتصال ده يستنى
@@ -2182,11 +2262,11 @@ const fakeReq2 = (peer: string, headers: Record<string, string>) => ({ socket: {
 check('اتصال مباشر من عنوان عام: XFF بيتجاهَل زي الأول',
   clientIp(fakeReq2('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })) === '41.33.10.7');
 check('وكيل داخلي + TRUST_PROXY=1: بياخد عنوان العميل الحقيقي',
-  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); delete process.env.TRUST_PROXY; return v; })() === '197.61.20.5');
+  (() => { config.trustProxy = 1; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); config.trustProxy = baseTrust; return v; })() === '197.61.20.5');
 check('ووكيل داخلي بلا TRUST_PROXY: بيرجع عنوان الوكيل مش هيدر ممكن يكون مزوّر',
   clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })) === '::1');
 check('TRUST_PROXY=3 (عدد hops أكبر من السلسلة) لسه بيوصل العنوان الحقيقي — مش ::1',
-  (() => { process.env.TRUST_PROXY = '3'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); process.env.TRUST_PROXY = '1'; return v; })() === '197.61.20.5');
+  (() => { config.trustProxy = 3; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); config.trustProxy = 1; return v; })() === '197.61.20.5');
 check('سلسلة فيها ::1 و10.x و172.16 قبل العنوان العام: بياخد العام',
   clientIp(fakeReq2('::1', { 'x-forwarded-for': '::1, 10.0.0.7, 172.16.5.4, 197.61.20.5' })) === '197.61.20.5',
   String(clientIp(fakeReq2('::1', { 'x-forwarded-for': '::1, 10.0.0.7, 172.16.5.4, 197.61.20.5' }))));
@@ -2197,16 +2277,18 @@ check('CF-Connecting-IP من ورا وكيل داخلي موثوق بياخده'
 check('ونفس الهيدر من عنوان عام بيترمي (تزوير)',
   clientIp(fakeReq2('41.33.10.7', { 'cf-connecting-ip': '197.61.20.9' })) === '41.33.10.7');
 check('TRUST_PROXY=0 بيقفل الثقة صراحةً حتى من وكيل داخلي',
-  (() => { process.env.TRUST_PROXY = '0'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); process.env.TRUST_PROXY = '1'; return v; })() === '::1');
-check('وفي الإنتاج بلا متغيّر: الوكيل موثوق افتراضيًا (نفس افتراضي config.trustProxy)',
-  (() => {
-    const env = process.env.NODE_ENV; process.env.NODE_ENV = 'production';
-    const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' }));
-    if (env === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = env;
-    return v === '197.61.20.5';
-  })());
+  (() => { config.trustProxy = 0; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); config.trustProxy = 1; return v; })() === '::1');
+// قرار واحد في مكان واحد: مفيش ملف تاني في السيرفر بيقرا TRUST_PROXY غير config.ts.
+{
+  const srcFiles = fs.readdirSync('server/src', { recursive: true, withFileTypes: true } as any)
+    .filter((d: any) => d.isFile() && String(d.name).endsWith('.ts'))
+    .map((d: any) => path.join(d.parentPath ?? d.path ?? 'server/src', d.name));
+  const readers = srcFiles.filter((f: string) => fs.readFileSync(f, 'utf8').includes('process.env.TRUST_PROXY'));
+  check('TRUST_PROXY بيتقرا في مكان واحد بس (config.ts) — مفيش مصدرين للقرار',
+    readers.length === 1 && readers[0].endsWith('config.ts'), readers.join(', ') || 'مفيش ولا واحد');
+}
 check('وعنوان داخلي في XFF نفسه مش بيتاخد كعميل',
-  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '10.0.0.9' })); delete process.env.TRUST_PROXY; return v; })() === '::1');
+  (() => { config.trustProxy = 1; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '10.0.0.9' })); config.trustProxy = baseTrust; return v; })() === '::1');
 
 // ---------- 47) حساب الترتيب نفسه (دالة نقية) ----------
 const mkRank = (id: string, pct: number | null, final = true) => ({ student_id: id, percent: pct, subjects: [{ final }] });

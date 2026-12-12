@@ -18,6 +18,10 @@ export default function AdminSettings() {
   const [downloadedBackup, setDownloadedBackup] = useState(false);
   const [preview, setPreview] = useState<any>(null);
   const [safetyNote, setSafetyNote] = useState('');
+  const [resetPreview, setResetPreview] = useState<any>(null);
+  const [resetWord, setResetWord] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetResult, setResetResult] = useState<any>(null);
   const [toast, setToast] = useState('');
   const [err, setErr] = useState('');
   const usage = useFetch<{ usedBytes: number; budgetBytes: number; percent: number; warn: boolean; full: boolean; remainingBytes: number; backupMb: number }>('/files/usage');
@@ -81,6 +85,25 @@ export default function AdminSettings() {
       setErr(e2.message ?? 'الملف مرفوض');
       setRestoreFile(null);
     }
+  };
+
+  const loadResetPreview = async () => {
+    setErr('');
+    try { setResetPreview(await api.get<any>('/admin/reset/preview')); }
+    catch (e: any) { setErr(e.message ?? 'تعذّر حساب اللي هيتمسح'); }
+  };
+  const doReset = async () => {
+    setErr('');
+    if (resetWord.trim() !== 'من الصفر') { setErr('اكتب كلمة «من الصفر» في خانة التأكيد'); return; }
+    if (!window.confirm('هيتم مسح كل البيانات التجريبية: الطلاب والمدرسين وأولياء الأمور والفصول والدرجات والحضور والملفات والإعلانات.\n\nحسابك كمدير وإعدادات المدرسة وسجل العمليات مش هيتمسحوا.\n\nهتاخد نسخة احتياطية كاملة الأول. متأكد؟')) return;
+    setResetBusy(true);
+    try {
+      const r = await api.post<any>('/admin/reset', { confirm: 'من الصفر' });
+      setResetResult(r);
+      setResetPreview(null); setResetWord('');
+      setToast('تم البدء من الصفر');
+    } catch (e: any) { setErr(e.message ?? 'تعذّر المسح'); }
+    finally { setResetBusy(false); }
   };
 
   const doRestore = async () => {
@@ -227,6 +250,54 @@ export default function AdminSettings() {
               {restoreBusy ? 'جارٍ الاسترجاع…' : 'استرجاع البيانات'}
             </button>
             {restoreMsg && <span className="text-xs font-bold text-emerald-700">{restoreMsg} {safetyNote}</span>}
+          </div>
+        </Card>
+        <Card className="card-pad">
+          <SectionTitle title="ابدأ من الصفر" hint="يمسح البيانات التجريبية ويسيب حساب المدير بس" />
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold leading-6 text-amber-900">
+            دي الحاجة اللي بتتعمل <span className="underline">مرة واحدة</span> قبل ما المدرسة تبدأ تدخل بياناتها الحقيقية.
+            النظام هياخد نسخة احتياطية كاملة <span className="underline">قبل</span> المسح ويسجّلها، وبعدين يمسح:
+            الطلاب، المدرسين، أولياء الأمور، الفصول والمواد، الدرجات، الحضور، الواجبات، الإعلانات، الجدول، الملفات، والرسائل.
+            <br />
+            <span className="underline">اللي بيفضل:</span> حسابك كمدير، إعدادات المدرسة، سجل العمليات، والعام الدراسي/الترم.
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-ghost" onClick={loadResetPreview} disabled={resetBusy}>اعرف إيه اللي هيتمسح</button>
+            {resetPreview && (
+              <span className="text-xs font-bold text-slate-700">
+                إجمالي {resetPreview.total} صف في {Object.keys(resetPreview.counts).length} جدول
+              </span>
+            )}
+          </div>
+          {resetPreview && (
+            <div className="mt-3 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold leading-6 text-slate-800">
+              {resetPreview.demoDataDetected ? (
+                <span className="text-amber-800">البيانات اللي في النظام دلوقتي تجريبية — فيها {resetPreview.counts.students ?? 0} طالب بأسماء وهمية و{resetPreview.counts.profiles ?? 0} حساب غير المدير.</span>
+              ) : (
+                <span className="text-red-700">مفيش علامة إن البيانات تجريبية. راجع الأرقام دي كويس قبل ما تمسح: فيها {resetPreview.counts.students ?? 0} طالب و{resetPreview.counts.profiles ?? 0} حساب.</span>
+              )}
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                {Object.entries(resetPreview.counts).filter(([, n]) => Number(n) > 0).map(([k, n]) => (
+                  <span key={k} dir="ltr">{k}: {String(n)}</span>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <Field label="للتأكيد اكتب كلمة: من الصفر" hint="مش زرار. لازم تكتب الكلمة بنفسك">
+              <input className="input" value={resetWord} onChange={(e) => setResetWord(e.target.value)} placeholder="من الصفر" />
+            </Field>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-primary bg-red-700 hover:bg-red-800" onClick={doReset} disabled={resetBusy}>
+              {resetBusy ? 'جارٍ المسح…' : 'امسح البيانات التجريبية'}
+            </button>
+            {resetResult && (
+              <span className="text-xs font-bold text-emerald-700">
+                تم. النسخة اللي اتاخدت قبل المسح: {Math.round((resetResult.backup.bytes / 1024) * 10) / 10} كيلوبايت —
+                <a className="underline" href={resetResult.backup.downloadUrl}>نزّلها هنا</a> واحفظها برّه السيرفر.
+              </span>
+            )}
           </div>
         </Card>
       </div>
