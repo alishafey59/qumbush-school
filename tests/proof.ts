@@ -925,8 +925,12 @@ await admin('PATCH', '/admin/settings', { max_upload_mb: 5 });
 const usageAfter = await admin('GET', '/files/usage');
 check('استهلاك المساحة بيتقرأ فعلًا (control > 0)', usageAfter.status === 200 && Number(usageAfter.body?.data?.usedBytes) > 0,
   JSON.stringify(usageAfter.body?.data ?? {}));
-check('والميزانية الافتراضية ٦٠٠ ميجا', Number(usageAfter.body?.data?.budgetBytes) === 600 * 1024 * 1024,
+check('والميزانية الافتراضية ٣٠٠ ميجا', Number(usageAfter.body?.data?.budgetBytes) === 300 * 1024 * 1024,
   String(usageAfter.body?.data?.budgetBytes));
+check('ورقم النسخة الاحتياطية ظاهر ومعقول (control > 0)',
+  Number(usageAfter.body?.data?.backupBytes) > 0 &&
+  Math.abs(Number(usageAfter.body?.data?.backupBytes) - Math.round((Number(usageAfter.body?.data?.usedBytes) * 4) / 3)) <= 2,
+  JSON.stringify(usageAfter.body?.data ?? {}));
 const vid = await admin('POST', '/files', {
   title: 'فيديو ممنوع', classId: otherClass.id, visibility: 'class',
   filename: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('fake').toString('base64')
@@ -977,7 +981,7 @@ const stillDl = await admin('GET', `/files/${dbFile.body?.data?.id}/download`);
 check('والتحميل لسه شغال والمساحة ممتلئة = 200', stillDl.status === 200, String(stillDl.status));
 const gradesStill = await admin('GET', '/admin/grades/review');
 check('والدرجات لسه شغالة والمساحة ممتلئة = 200', gradesStill.status === 200, String(gradesStill.status));
-await admin('PATCH', '/admin/settings', { file_budget_mb: 600 });
+await admin('PATCH', '/admin/settings', { file_budget_mb: 300 });
 
 
 

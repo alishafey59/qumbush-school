@@ -17,7 +17,7 @@ export default function AdminSettings() {
   const [safetyNote, setSafetyNote] = useState('');
   const [toast, setToast] = useState('');
   const [err, setErr] = useState('');
-  const usage = useFetch<{ usedBytes: number; budgetBytes: number; percent: number; warn: boolean; full: boolean; remainingBytes: number }>('/files/usage');
+  const usage = useFetch<{ usedBytes: number; budgetBytes: number; percent: number; warn: boolean; full: boolean; remainingBytes: number; backupMb: number }>('/files/usage');
   const mb = (b: number) => `${Math.round((b / 1024 / 1024) * 10) / 10} ميجا`;
 
   useEffect(() => { if (data) setForm(data.settings); }, [data]);
@@ -131,9 +131,12 @@ export default function AdminSettings() {
                   {usage.data.full ? 'المساحة خلصت — الرفع متوقف والتحميل شغال' : `المساحة المتبقية: ${mb(usage.data.remainingBytes)}`}
                 </span>
               </div>
+              <div className="text-[11px] text-ink/50">
+                الملفات بتتحمل جوّه النسخة الاحتياطية، فهي بتزيد بحوالي <b>{usage.data.backupMb} ميجا</b>.
+              </div>
               {usage.data.warn && !usage.data.full && (
                 <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
-                  المساحة المتبقية {mb(usage.data.remainingBytes)} — قربت تخلص.
+                  المساحة المتبقية {mb(usage.data.remainingBytes)} — قربت تخلص. النسخة الاحتياطية هتزيد بحوالي {usage.data.backupMb} ميجا.
                 </div>
               )}
             </div>

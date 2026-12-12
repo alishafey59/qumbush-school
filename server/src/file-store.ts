@@ -12,7 +12,9 @@ import type { Db } from './db.js';
 import { config } from './config.js';
 
 export const FILE_MAX_BYTES = 5 * 1024 * 1024;
-export const DEFAULT_BUDGET_MB = 600;
+// ٣٠٠ ميجا مش ٦٠٠: الملفات بتتحمل جوّه النسخة الاحتياطية، و١٤ نسخة يومية + ١٢ شهرية
+// عند ٦٠٠ ميجا بتعدّي ١١ جيجا — أكتر من مساحة الـDrive المتاحة.
+export const DEFAULT_BUDGET_MB = 300;
 
 /** أنواع ممنوعة صريحة: الفيديو والصوت بياكلوا المساحة كلها. */
 export const BLOCKED_PREFIXES = ['video/', 'audio/'];
@@ -27,13 +29,18 @@ export async function storageUsage(db: Db, budgetMb: number) {
   const used = Number(r.rows[0]?.used ?? 0);
   const budget = Math.max(1, Number(budgetMb || DEFAULT_BUDGET_MB)) * 1024 * 1024;
   const percent = budget > 0 ? Math.round((used / budget) * 1000) / 10 : 0;
+  // الملفات بتتحمل جوّه النسخة الاحتياطية base64 — يعني حوالي ٤/٣ حجمها.
+  // المدير لازم يشوف الرقم ده، مش بس «المساحة المتبقية».
+  const backupBytes = Math.round((used * 4) / 3);
   return {
     usedBytes: used,
     budgetBytes: budget,
     percent,
     full: used >= budget,
     warn: percent >= 70,
-    remainingBytes: Math.max(0, budget - used)
+    remainingBytes: Math.max(0, budget - used),
+    backupBytes,
+    backupMb: Math.round((backupBytes / 1024 / 1024) * 10) / 10
   };
 }
 

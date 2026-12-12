@@ -7,7 +7,7 @@ export const DEFAULT_SETTINGS = {
   absence_threshold: 5,
   pass_mark: 50,
   max_upload_mb: 5,
-  file_budget_mb: 600,
+  file_budget_mb: 300,
   message_policy: 'يُسمح للطالب بمراسلة مدرسيه المسندين له فقط، ولولي الأمر مراسلة إدارة المدرسة.',
   retention_days: 365
 } as const;
