@@ -7,6 +7,7 @@ import { logAudit } from '../audit.js';
 import { teacherAssignments, teacherCanAccessClass, teacherCanAccessClassSubject } from '../permissions.js';
 import { notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 import { nowInCairo, todayInCairo } from '../time.js';
+import { dailyRoster, saveDaily } from '../daily.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -339,6 +340,45 @@ export function teacherRoutes(db: Db): Router {
         return { studentId: id, phone: c?.phone ?? null, guardianName: c?.guardian_name ?? null };
       })
     });
+  }));
+
+  // ---------- دفتر الحضور اليومي ----------
+  r.get('/daily', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const classId = String(req.query.classId ?? '');
+    const date = String(req.query.date ?? todayInCairo());
+    if (!UUID.test(classId)) throw badRequest('الفصل مطلوب');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw badRequest('التاريخ غير صحيح');
+    if (!(await teacherCanAccessClass(db, user.teacherId!, classId))) throw forbidden('هذا الفصل ليس من فصولك');
+    ok(res, { date, students: await dailyRoster(db, classId, date) });
+  }));
+
+  r.post('/daily', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const body = z.object({
+      classId: z.string().uuid(),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      entries: z.array(z.object({
+        studentId: z.string().uuid(),
+        status: z.enum(['present', 'absent', 'late', 'excused']),
+        note: z.string().max(200).optional().nullable()
+      })).min(1)
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest('بيانات الدفتر غير صحيحة');
+    const date = body.data.date ?? todayInCairo();
+    if (!(await teacherCanAccessClass(db, user.teacherId!, body.data.classId))) {
+      throw forbidden('هذا الفصل ليس من فصولك');
+    }
+    const enrolled = await db.query(`select student_id from enrollments where class_id=$1 and status='active'`, [body.data.classId]);
+    const allowed = new Set(enrolled.rows.map((x: any) => x.student_id));
+    for (const e of body.data.entries) if (!allowed.has(e.studentId)) throw forbidden('أحد الطلاب ليس ضمن هذا الفصل');
+    const result = await saveDaily(db, body.data.classId, date, body.data.entries, user.id);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'teacher', action: 'daily_attendance.saved', entityType: 'class',
+      entityId: body.data.classId, ip: (req as any).ip,
+      details: { date, count: result.saved, absent: result.absent }
+    });
+    ok(res, { saved: result.saved, absent: result.absent, newlyAbsent: result.newlyAbsent.length, date });
   }));
 
   r.get('/subjects', wrap(async (req, res) => {

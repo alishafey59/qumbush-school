@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Layout } from '../../components/Layout';
-import { Card, Spinner, ErrorBox, EmptyState, Modal, Field, Toast, Badge, Select } from '../../components/ui';
+import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Modal, Field, Toast, Badge, Select } from '../../components/ui';
 import { useFetch } from '../../lib/useFetch';
 import { useSchoolOptions } from '../../lib/options';
 import { useAuth } from '../../lib/auth';
@@ -8,6 +8,7 @@ import { api } from '../../lib/api';
 import { DAYS, num } from '../../lib/format';
 import { IconPlus } from '../../components/Icons';
 
+interface ExamRow { id: string; title: string; exam_date: string; max_score: number; subject_name: string; class_name: string; component_name: string }
 interface Slot { id: string; class_id: string; class_name: string; subject_id: string; subject_name: string; teacher_id: string | null; teacher_name: string | null; day_of_week: number; period_no: number; starts_at: string; ends_at: string }
 
 export default function TimetablePage() {
@@ -17,6 +18,7 @@ export default function TimetablePage() {
   const [classId, setClassId] = useState('');
   const { data, loading, error, reload } = useFetch<{ slots: Slot[]; classes: { id: string; name: string }[] }>(`/timetable?classId=${classId}`);
   const staff = useFetch<{ teachers: { id: string; full_name: string }[] }>(isAdmin ? '/admin/staff' : null);
+  const exams = useFetch<{ exams: ExamRow[]; today: string }>('/exams/schedule');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -114,6 +116,33 @@ export default function TimetablePage() {
               </table>
             </div>
           </>
+        )}
+      </Card>
+
+      <Card className="card-pad">
+        <SectionTitle title="جدول الامتحانات" hint="امتحانات فصلك — التاريخ والمادة ونوع التقييم." />
+        {exams.loading ? <Spinner /> : exams.error ? <ErrorBox message={exams.error} onRetry={exams.reload} /> : !exams.data?.exams.length ? (
+          <EmptyState title="لا توجد امتحانات مجدولة" hint="تظهر هنا بعد أن تحدد الإدارة تاريخ الامتحان." />
+        ) : (
+          <ul className="divide-y divide-line/60">
+            {exams.data.exams.map((e) => {
+              const days = Math.round((new Date(e.exam_date).getTime() - new Date(exams.data!.today).getTime()) / 86400000);
+              return (
+                <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold">{e.subject_name} — {e.title}</div>
+                    <div className="text-[11px] text-ink/45">فصل {e.class_name} · {e.component_name} · من {num(e.max_score)}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs tabular-nums text-ink/60" dir="ltr">{e.exam_date}</span>
+                    <Badge tone={days < 0 ? 'bg-ink/5 text-ink/50' : days === 0 ? 'bg-red-50 text-red-700' : days <= 3 ? 'bg-amber-50 text-amber-800' : 'bg-brand-50 text-brand-700'}>
+                      {days < 0 ? 'انتهى' : days === 0 ? 'اليوم' : days === 1 ? 'غدًا' : `بعد ${num(days)} يوم`}
+                    </Badge>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </Card>
 

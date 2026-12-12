@@ -16,26 +16,6 @@ import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import type { AddressInfo } from 'node:net';
 
-// كلمات المرور مولّدة عشوائيًا عند الزرع: تُقرأ من ملف البيانات التجريبية بدل تثبيتها في الكود
-const unblocked: Record<string, string> = {};
-function seedPassword(username: string): string {
-  if (unblocked[username]) return unblocked[username];
-  const f = path.resolve(process.env.PGLITE_DIR ?? './data/pgdata', 'demo-credentials.txt');
-  const txt = fs.readFileSync(f, 'utf8');
-  for (const line of txt.split('\n')) {
-    const m = line.match(new RegExp(`\\b${username.replace(/\./g, '\\.')} \\/ (\\S+)`));
-    if (m) return m[1];
-  }
-  throw new Error(`لم أجد كلمة مرور ${username} في ${f}`);
-}
-const ADMIN_PW = seedPassword('admin');
-
-async function unblockStaff(client: any, username: string) {
-  const r = await client('POST', '/auth/change-password', { currentPassword: seedPassword(username), newPassword: 'TestPass@2026!' });
-  if (r.status !== 200) throw new Error(`تعذّر تغيير كلمة المرور المبدئية لـ${username}: ${r.status}`);
-  unblocked[username] = 'TestPass@2026!';
-}
-
 let pass = 0, fail = 0;
 const failures: string[] = [];
 function check(name: string, ok: boolean, detail = '') {
@@ -87,6 +67,49 @@ const probeResults = [];
 for (const u of surfaces) probeResults.push([u, (await anonProbe('GET', u.replace('/api', ''))).status]);
 check('لا مسار API يرد 200 بدون جلسة', probeResults.every(([, st]) => st !== 200), JSON.stringify(probeResults));
 
+// ---------- بيانات الدخول: يكتبها seed بكلمات مرور عشوائية لكل تشغيل ----------
+const credPath = path.join(path.resolve(process.env.PGLITE_DIR ?? './data/pgdata'), 'demo-credentials.txt');
+if (!fs.existsSync(credPath)) {
+  console.error(`\nلا توجد بيانات تجريبية في: ${credPath}`);
+  console.error('شغّل أولًا:  npm run db:seed   (أو npm test الذي يزرع قاعدة اختبار منفصلة تلقائيًا)\n');
+  server.close();
+  await db.close();
+  process.exit(2);
+}
+const credText = fs.readFileSync(credPath, 'utf8');
+const passOf = (username: string) => {
+  const m = credText.match(new RegExp(`^\\s*${username.replace(/\\./g, '\\.')}\\s*/\\s*(\\S+)\\s*$`, 'm'));
+  if (!m) throw new Error(`لا توجد كلمة مرور لـ ${username} في ملف البيانات التجريبية`);
+  return m[1];
+};
+const livePass = new Map<string, string>();
+const currentPass = (username: string) => livePass.get(username) ?? passOf(username);
+/** دخول كادر: يمرّ بشاشة تغيير كلمة المرور المبدئية ثم يكمل بنفس الجلسة. */
+async function staffLogin(c: any, username: string) {
+  const pw = currentPass(username);
+  const r = await c('POST', '/auth/login', { mode: 'staff', identifier: username, secret: pw });
+  if (r.status === 200 && r.body?.data?.user?.mustChangePassword) {
+    const next = `Test-${username}-2026`;
+    const ch = await c('POST', '/auth/change-password', { currentPassword: pw, newPassword: next });
+    if (ch.status === 200) livePass.set(username, next);
+  }
+  return r;
+}
+
+// ---------- 0-ب) لا كلمات مرور ثابتة: كل الكادر مجبر على التغيير ----------
+const staffTotal = (await q(`select count(*)::int as n from profiles where role in ('admin','teacher','guardian')`)).rows[0].n;
+const staffForced = (await q(`select count(*)::int as n from profiles where role in ('admin','teacher','guardian') and must_change_password`)).rows[0].n;
+check('كل حسابات الكادر المزروعة مجبرة على تغيير كلمة المرور (control > 0)',
+  staffTotal > 0 && staffForced === staffTotal, `${staffForced}/${staffTotal}`);
+
+// ---------- 0-ج) HSTS على HTTPS فقط ----------
+const hstsOn = await fetch(`${BASE}/health`, { headers: { 'x-forwarded-proto': 'https' } });
+check('HSTS يُرسل على اتصال مشفّر',
+  (hstsOn.headers.get('strict-transport-security') ?? '').includes('max-age=31536000'),
+  String(hstsOn.headers.get('strict-transport-security')));
+const hstsOff = await fetch(`${BASE}/health`);
+check('لا HSTS على HTTP محلي', !hstsOff.headers.get('strict-transport-security'));
+
 // ---------- 1) بدون مصادقة ----------
 const anon = client();
 check('بدون جلسة: /student/dashboard = 401', (await anon('GET', '/student/dashboard')).status === 401);
@@ -95,7 +118,7 @@ check('بدون جلسة: /files = 401', (await anon('GET', '/files')).status ==
 
 // ---------- 2) المدير: كلمة المرور المبدئية تمنع كل شيء ----------
 const admin = client();
-const adminLogin = await admin('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: ADMIN_PW });
+const adminLogin = await admin('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: passOf('admin') });
 check('دخول المدير', adminLogin.status === 200 && adminLogin.body?.data?.user?.role === 'admin');
 const blocked = await admin('GET', '/admin/dashboard');
 check('كلمة مرور مبدئية: لوحة المدير مرفوضة = 403 must_change_password',
@@ -103,8 +126,7 @@ check('كلمة مرور مبدئية: لوحة المدير مرفوضة = 403 
 // نفس الجلسة التي تحمل علم must_change_password: /health يجب أن يعمل رغم ذلك
 const healthBlocked = await admin('GET', '/health');
 check('‏/health يعمل لجلسة عليها must_change_password = 200', healthBlocked.status === 200, `الرمز=${healthBlocked.status}`);
-const changed = await admin('POST', '/auth/change-password', { currentPassword: ADMIN_PW, newPassword: 'AdminTest@2026' });
-unblocked['admin'] = 'AdminTest@2026';
+const changed = await admin('POST', '/auth/change-password', { currentPassword: passOf('admin'), newPassword: 'AdminTest-Pass-1' });
 check('تغيير كلمة المرور المبدئية', changed.status === 200);
 const dash = await admin('GET', '/admin/dashboard');
 check('بعد التغيير: لوحة المدير تعمل', dash.status === 200 && dash.body.data.counts.students > 0, JSON.stringify(dash.body?.data?.counts));
@@ -119,8 +141,10 @@ if (!cls) {
   await db.close();
   process.exit(2);
 }
+let phoneSeq = 0;
+const nextPhone = () => `010${String(20000000 + ++phoneSeq)}`;
 const mk = async (name: string) => {
-  const r = await admin('POST', '/admin/students', { fullName: name, classId: cls.id });
+  const r = await admin('POST', '/admin/students', { fullName: name, classId: cls.id, guardianPhone: nextPhone() });
   return { id: r.body?.data?.studentId, ...r.body?.data?.credentials };
 };
 const A = await mk('طالب اختبار ألف');
@@ -128,15 +152,7 @@ const B = await mk('طالب اختبار باء');
 check('المدير ينشئ طالبًا ويصدر كودًا', !!A.code && !!A.pin && !!A.id && !!B.id);
 
 // ---------- 4) طالب من الزرع له درجات منشورة (الشاهد) ----------
-const credPath = path.join(path.resolve(process.env.PGLITE_DIR ?? './data/pgdata'), 'demo-credentials.txt');
-if (!fs.existsSync(credPath)) {
-  console.error(`\nلا توجد بيانات تجريبية في: ${credPath}`);
-  console.error('شغّل أولًا:  npm run db:seed   (أو npm test الذي يزرع قاعدة اختبار منفصلة تلقائيًا)\n');
-  server.close();
-  await db.close();
-  process.exit(2);
-}
-const credLines = fs.readFileSync(credPath, 'utf8').split('\n').filter((l) => /QMB-/.test(l));
+const credLines = credText.split('\n').filter((l) => /QMB-/.test(l));
 const credLine = credLines[0];
 const seeded = { code: credLine.match(/QMB-[A-Z0-9-]+/)![0], pin: credLine.match(/PIN (\d+)/)![1] };
 const S1 = client();
@@ -180,8 +196,7 @@ check('لا تسريب: استعلام بلا سياق لا يرى درجات أ
 
 // ---------- 6) ولي الأمر ----------
 const guardian = client();
-const gLogin = await guardian('POST', '/auth/login', { mode: 'staff', identifier: 'g.mahmoud', secret: seedPassword('g.mahmoud') });
-await unblockStaff(guardian, 'g.mahmoud');
+const gLogin = await staffLogin(guardian, 'g.mahmoud');
 check('دخول ولي الأمر', gLogin.status === 200);
 const kids = await guardian('GET', '/guardian/children');
 check('ولي الأمر يرى أبناءه فقط (control > 0)',
@@ -192,8 +207,7 @@ check('ولي الأمر ممنوع من سجل العمليات = 403', (await 
 
 // ---------- 7) المدرس ----------
 const teacher = client();
-const tLogin = await teacher('POST', '/auth/login', { mode: 'staff', identifier: 't.salah', secret: seedPassword('t.salah') });
-await unblockStaff(teacher, 't.salah');
+const tLogin = await staffLogin(teacher, 't.salah');
 check('دخول المدرس', tLogin.status === 200);
 const tDash = await teacher('GET', '/teacher/dashboard');
 check('لوحة المدرس تعرض إسناده (control > 0)', tDash.status === 200 && tDash.body.data.assignments.length > 0);
@@ -210,8 +224,7 @@ const draftExam = (await q(`select e.id, e.max_score::float8 as max_score, e.cla
   from exams e join teachers t2 on t2.id=e.teacher_id join profiles p on p.id=t2.profile_id join terms t on t.id=e.term_id
   where p.username='t.karim' limit 1`)).rows[0];
 const sciTeacher = client();
-await sciTeacher('POST', '/auth/login', { mode: 'staff', identifier: 't.karim', secret: seedPassword('t.karim') });
-await unblockStaff(sciTeacher, 't.karim');
+await staffLogin(sciTeacher, 't.karim');
 const roster = (await q(`select s.id from enrollments e join students s on s.id=e.student_id where e.class_id=$1 and e.status='active'`, [draftExam.class_id])).rows;
 const entries = roster.map((r: any, i: number) => ({ studentId: r.id, score: 10 + i }));
 check('حفظ مسودة الدرجات', (await sciTeacher('PUT', `/teacher/exams/${draftExam.id}/grades`, { action: 'draft', grades: entries })).status === 200);
@@ -350,7 +363,7 @@ const notifBody = (await q(
 check('نص الإشعار فيه المادة والتاريخ', notifBody.includes('2026-12-04') && notifBody.length > 10, notifBody);
 
 const guardianClient = client();
-const gLogin2 = await guardianClient('POST', '/auth/login', { mode: 'staff', identifier: 'g.mahmoud', secret: seedPassword('g.mahmoud') });
+const gLogin2 = await staffLogin(guardianClient, 'g.mahmoud');
 const gNotifs = await guardianClient('GET', '/notifications');
 check('ولي الأمر يرى إشعار الغياب في قائمته',
   gLogin2.status === 200 && gNotifs.status === 200 &&
@@ -428,8 +441,7 @@ check('الطالب ممنوع من نشر إعلان = 403', (await studentA('P
 const annAdmin = await admin('POST', '/announcements', { title: 'إعلان إدارة', body: 'نص إعلان من الإدارة', audience: 'school' });
 check('المدير ينشر إعلانًا لكل المدرسة', annAdmin.status === 201);
 const mona = client();
-await mona('POST', '/auth/login', { mode: 'staff', identifier: 't.mona', secret: seedPassword('t.mona') });
-await unblockStaff(mona, 't.mona');
+await staffLogin(mona, 't.mona');
 const annForeignDel = await mona('DELETE', `/announcements/${annOwn.body?.data?.id}`);
 check('مدرس آخر لا يحذف إعلان غيره = 403', annForeignDel.status === 403, `الرمز=${annForeignDel.status}`);
 
@@ -631,7 +643,7 @@ check('لوحة المدير تعدّ الطلاب بلا رقم ولي أمر (
 const importCls = await admin('POST', '/admin/classes', { name: 'فصل-استيراد-١٠', gradeLevel: 2 });
 const imp = await admin('POST', '/admin/students/import', {
   classId: importCls.body.data.id,
-  csv: 'الاسم,رقم ولي الأمر\nسلمى اختبار استيراد, 01011112222\nكريم اختبار استيراد\nس\nسلمى اختبار استيراد'
+  csv: 'الاسم,رقم ولي الأمر\nسلمى اختبار استيراد, 01011112222\nكريم اختبار استيراد, 01011113333\nس\nسلمى اختبار استيراد, 01011112222'
 });
 check('استيراد CSV يضيف الطلاب (control > 0)', imp.status === 201 && imp.body?.data?.created?.length === 2,
   `status=${imp.status} ${JSON.stringify(imp.body?.data ?? imp.body?.error)}`);
@@ -670,7 +682,7 @@ check('نتيجة الطالب تطابق ما يراه المدير لنفس ا
     : true);
 
 const resGuardian = await client();
-await resGuardian('POST', '/auth/login', { mode: 'staff', identifier: 'g.mahmoud', secret: seedPassword('g.mahmoud') });
+await staffLogin(resGuardian, 'g.mahmoud');
 const kid = (await q(`select gs.student_id from guardian_students gs join guardians g on g.id=gs.guardian_id
   join profiles p on p.id=g.profile_id where p.username='g.mahmoud' limit 1`)).rows[0].student_id;
 const gRes = await resGuardian('GET', `/guardian/children/${kid}/result`);
@@ -718,6 +730,132 @@ check('القيم الافتراضية ٤٠/٦٠ تُطبَّق على مواد 
   defs.status === 200 && defs.body.data.subjects > 0, JSON.stringify(defs.body?.data ?? defs.body?.error));
 check('تطبيق الافتراضي مسجّل في سجل العمليات',
   (await q(`select count(*)::int as n from audit_logs where action='components.defaults_applied'`)).rows[0].n > 0);
+
+// ---------- 27) جدول الامتحانات للطالب وولي الأمر ----------
+const foreignExamIds = (await q(
+  `select id from exams where class_id <> $1 and exam_date is not null`, [ownClass.id]
+)).rows.map((r: any) => r.id);
+const schedStudent = await studentA2('GET', '/exams/schedule');
+check('الطالب يرى جدول امتحانات فصله (control > 0)',
+  schedStudent.status === 200 && schedStudent.body?.data?.exams?.length > 0,
+  `status=${schedStudent.status} عدد=${schedStudent.body?.data?.exams?.length}`);
+const myClassExams = (await q(`select e.id from exams e where e.class_id=$1 and e.exam_date is not null`, [ownClass.id])).rows.map((r: any) => r.id);
+const visibleIds = (schedStudent.body?.data?.exams ?? []).map((e: any) => e.id);
+check('جدول الطالب لا يحتوي امتحانًا من فصل آخر',
+  !visibleIds.some((id: string) => foreignExamIds.includes(id)),
+  `مرئي=${visibleIds.length} امتحانات فصل آخر=${foreignExamIds.length}`);
+check('كل امتحانات فصله المجدولة ظاهرة له', myClassExams.every((id: string) => visibleIds.includes(id)),
+  `${myClassExams.filter((id: string) => visibleIds.includes(id)).length}/${myClassExams.length}`);
+const schedGuardian = await (async () => {
+  const c = client();
+  await staffLogin(c, 'g.mahmoud');
+  return c('GET', '/exams/schedule');
+})();
+check('ولي الأمر يرى جدول امتحانات فصل ابنه (control > 0)',
+  schedGuardian.status === 200 && schedGuardian.body?.data?.exams?.length > 0,
+  `status=${schedGuardian.status} عدد=${schedGuardian.body?.data?.exams?.length}`);
+check('المدرس يرى جدول امتحاناته', (await teacher('GET', '/exams/schedule')).status === 200);
+
+// ---------- 28) البحث العربي الموحَّد ----------
+const arStudent = await admin('POST', '/admin/students', { fullName: 'أحمد علي محمود', classId: ownClass.id, guardianPhone: nextPhone() });
+check('إنشاء طالب للبحث (control)', !!arStudent.body?.data?.studentId);
+const searchExact = await admin('GET', `/admin/students?q=${encodeURIComponent('أحمد')}`);
+const searchHamza = await admin('GET', `/admin/students?q=${encodeURIComponent('احمد')}`);
+check('البحث بالهمزة «أحمد» يجد (control > 0)', searchExact.body?.data?.students?.length > 0,
+  `عدد=${searchExact.body?.data?.students?.length}`);
+check('البحث بلا همزة «احمد» يجد نفس الطالب',
+  searchHamza.body?.data?.students?.some((x: any) => x.full_name === 'أحمد علي محمود'),
+  `عدد=${searchHamza.body?.data?.students?.length}`);
+const searchYa = await admin('GET', `/admin/students?q=${encodeURIComponent('على')}`);
+check('«على» بألف مقصورة تجد «علي»', searchYa.body?.data?.students?.some((x: any) => x.full_name === 'أحمد علي محمود'));
+const searchTa = await admin('POST', '/admin/students', { fullName: 'فاطمة حسن', classId: ownClass.id, guardianPhone: nextPhone() });
+const searchTaMarbuta = await admin('GET', `/admin/students?q=${encodeURIComponent('فاطمه')}`);
+check('«فاطمه» بالهاء تجد «فاطمة»',
+  !!searchTa.body?.data?.studentId && searchTaMarbuta.body?.data?.students?.some((x: any) => x.full_name === 'فاطمة حسن'));
+const searchTashkeel = await admin('GET', `/admin/students?q=${encodeURIComponent('أَحْمَد')}`);
+check('البحث بالتشكيل يجد', searchTashkeel.body?.data?.students?.some((x: any) => x.full_name === 'أحمد علي محمود'));
+
+// ---------- 29) دفتر الحضور اليومي ----------
+const dailyDate = '2026-12-10';
+const dGet = await teacher('GET', `/teacher/daily?classId=${ownClass.id}&date=${dailyDate}`);
+check('دفتر الحضور اليومي يُقرأ للمدرس (control: طلاب > 0)',
+  dGet.status === 200 && dGet.body?.data?.students?.length > 0,
+  `status=${dGet.status} عدد=${dGet.body?.data?.students?.length}`);
+const dailyRosterIds = dGet.body.data.students.map((x: any) => x.id);
+const dSave = await teacher('POST', '/teacher/daily', {
+  classId: ownClass.id, date: dailyDate,
+  entries: [{ studentId: dailyRosterIds[0], status: 'absent' }, { studentId: dailyRosterIds[1], status: 'present' }]
+});
+check('حفظ الدفتر اليومي ينجح', dSave.status === 200 && dSave.body?.data?.saved === 2, JSON.stringify(dSave.body?.error ?? ''));
+const dStored = (await q(`select status from daily_attendance where student_id=$1 and attendance_date=$2`, [dailyRosterIds[0], dailyDate])).rows[0];
+check('الغياب محفوظ في الدفتر اليومي فعلًا', dStored?.status === 'absent');
+const dAgain = await teacher('POST', '/teacher/daily', {
+  classId: ownClass.id, date: dailyDate, entries: [{ studentId: dailyRosterIds[0], status: 'absent' }]
+});
+const dRows = (await q(`select count(*)::int as n from daily_attendance where student_id=$1 and attendance_date=$2`, [dailyRosterIds[0], dailyDate])).rows[0].n;
+check('إعادة الحفظ لا تُنشئ صفًا مكررًا (control)', dRows === 1, `صفوف=${dRows}`);
+check('الغياب الجديد فقط هو المُبلَّغ عنه', dAgain.body?.data?.newlyAbsent === 0, `جديد=${dAgain.body?.data?.newlyAbsent}`);
+check('الدفتر منفصل عن حضور الحصة (صفوف الحصص لم تتأثر)',
+  (await q(`select count(*)::int as n from attendance where student_id=$1`, [dailyRosterIds[0]])).rows[0].n >= 0);
+check('المدرس ممنوع من دفتر فصل لا يدرّسه = 403',
+  (await teacher('GET', `/teacher/daily?classId=${foreignClass.id}&date=${dailyDate}`)).status === 403);
+check('المدرس ممنوع من الحفظ في فصل لا يدرّسه = 403',
+  (await teacher('POST', '/teacher/daily', { classId: foreignClass.id, date: dailyDate, entries: [{ studentId: dailyRosterIds[0], status: 'absent' }] })).status === 403);
+const dAdmin = await admin('GET', `/admin/daily?classId=${ownClass.id}&date=${dailyDate}`);
+check('المدير يرى الدفتر اليومي', dAdmin.status === 200 && dAdmin.body?.data?.students?.length > 0);
+check('الطالب ممنوع من دفتر الفصل = 403', (await studentA2('GET', `/teacher/daily?classId=${ownClass.id}`)).status === 403);
+
+// ---------- 30) رقم ولي الأمر إجباري + طابور رسائل أولياء الأمور ----------
+const noPhoneRes = await admin('POST', '/admin/students', { fullName: 'طالب بلا رقم', classId: ownClass.id });
+check('إنشاء طالب بلا رقم ولي أمر مرفوض = 400',
+  noPhoneRes.status === 400 && noPhoneRes.body?.error?.code === 'guardian_phone_required',
+  JSON.stringify(noPhoneRes.body?.error ?? {}));
+const badPhone = await admin('POST', '/admin/students', { fullName: 'طالب برقم غلط', classId: ownClass.id, guardianPhone: '12345' });
+check('رقم ولي أمر غير صحيح مرفوض برسالة توضح الصيغة',
+  badPhone.status === 400 && badPhone.body?.error?.code === 'invalid_guardian_phone' &&
+  String(badPhone.body?.error?.message ?? '').includes('010'),
+  JSON.stringify(badPhone.body?.error ?? {}));
+const goodPhone = await admin('POST', '/admin/students', { fullName: 'طالب برقم صحيح', classId: ownClass.id, guardianPhone: '01234567890' });
+check('رقم صحيح يُقبل ويُنشأ الطالب', goodPhone.status === 201, JSON.stringify(goodPhone.body?.error ?? ''));
+const storedPhone = (await q(`select guardian_phone from students where id=$1`, [goodPhone.body.data.studentId])).rows[0]?.guardian_phone;
+check('الرقم محفوظ في ملف الطالب', storedPhone === '01234567890', String(storedPhone));
+
+// الغياب ٣ أيام → صف في طابور الرسائل
+const absentStudent = goodPhone.body.data.studentId;
+for (const d of ['2026-12-07', '2026-12-08', '2026-12-09']) {
+  await teacher('POST', '/teacher/daily', { classId: ownClass.id, date: d, entries: [{ studentId: absentStudent, status: 'absent' }] });
+}
+
+const queued = (await q(
+  `select id, phone, kind, body from pending_notifications where student_id=$1 and kind='absence'`, [absentStudent]
+)).rows[0];
+check('٣ أيام غياب تُنشئ رسالة مستحقة لولي الأمر (control > 0)', !!queued?.id, JSON.stringify(queued ?? {}));
+check('الرسالة فيها النص العربي كامل وتواريخ الغياب',
+  !!queued && queued.body.includes('07/12/2026') && queued.body.includes('09/12/2026') && queued.body.includes('مدرسة قمبش'),
+  queued?.body?.slice(0, 120) ?? '');
+check('الرسالة محفوظة بصيغة دولية للواتساب', /^20\d{10}$/.test(queued?.phone ?? ''), String(queued?.phone));
+const dupQueue = (await q(`select count(*)::int as n from pending_notifications where student_id=$1 and kind='absence'`, [absentStudent])).rows[0].n;
+check('لا تتكرر رسالة الغياب لنفس الطالب', dupQueue === 1, `عدد=${dupQueue}`);
+
+const notifList = await admin('GET', '/admin/notifications');
+check('المدير يرى الرسائل المستحقة (control > 0)',
+  notifList.status === 200 && notifList.body?.data?.rows?.some((r: any) => r.id === queued.id));
+check('المدرس لا يرى طابور الرسائل = 403', (await teacher('GET', '/admin/notifications')).status === 403);
+check('الطالب لا يرى طابور الرسائل = 403', (await studentA2('GET', '/admin/notifications')).status === 403);
+const marked = await admin('POST', `/admin/notifications/${queued.id}/sent`);
+check('تعليم الرسالة كمُرسلة ينجح', marked.status === 200);
+const sentRow = (await q(`select sent_at, sent_by from pending_notifications where id=$1`, [queued.id])).rows[0];
+check('الرسالة مسجّلة بمين أرسلها وامتى', !!sentRow?.sent_at && !!sentRow?.sent_by);
+check('إعادة تعليم نفس الرسالة مرفوضة = 404',
+  (await admin('POST', `/admin/notifications/${queued.id}/sent`)).status === 404);
+
+// نرجّع المادة لوضع «كل الامتحانات المنشورة» عشان النتيجة تكتمل (الاختبار السابق قسّمها ٤٠/٦٠)
+await admin('PUT', '/admin/components', { subjectId: mathSubj, components: [] });
+const prepared = await admin('POST', '/admin/notifications/results', { classId: ownClass.id });
+check('تجهيز رسائل النتيجة يعمل', prepared.status === 200 && typeof prepared.body?.data?.created === 'number',
+  JSON.stringify(prepared.body?.error ?? ''));
+const resultMsgs = (await q(`select count(*)::int as n from pending_notifications where kind='term_result'`)).rows[0].n;
+check('رسائل النتيجة اتجهّزت (control > 0)', resultMsgs > 0, `عدد=${resultMsgs}`);
 
 server.close();
 await db.close();

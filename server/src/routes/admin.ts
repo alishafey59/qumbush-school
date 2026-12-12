@@ -7,6 +7,9 @@ import { requireRole, type SessionUser } from '../auth.js';
 import { hashSecret, randomCode, randomPin } from '../password.js';
 import { logAudit } from '../audit.js';
 import { termResults } from '../results.js';
+import { dailyRoster, saveDaily } from '../daily.js';
+import { EGYPT_MOBILE, listPending, normalizePhone, queueAbsenceNotice, queueTermResults } from '../pending.js';
+import { todayInCairo } from '../time.js';
 import { getSettings, setSetting, DEFAULT_SETTINGS } from '../settings.js';
 import { notify, notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 
@@ -181,7 +184,8 @@ export function adminRoutes(db: Db): Router {
          left join enrollments e on e.student_id = s.id and e.status = 'active'
          left join classes c on c.id = e.class_id
          left join student_codes sc on sc.student_id = s.id and sc.is_active
-        where ($1 = '' or p.full_name ilike '%' || $1 || '%' or s.student_code ilike '%' || $1 || '%')
+        where ($1 = '' or ar_normalize(p.full_name) like '%' || ar_normalize($1) || '%'
+                          or s.student_code ilike '%' || $1 || '%')
           and ($2::uuid is null or c.id = $2::uuid)
           and ($3 = '' or s.status = $3)
         order by ${order}
@@ -205,7 +209,13 @@ export function adminRoutes(db: Db): Router {
       phone: z.string().trim().max(30).optional().nullable()
     }).safeParse(req.body);
     if (!body.success) throw badRequest('بيانات الطالب غير مكتملة: الاسم (3 أحرف على الأقل) والفصل مطلوبان');
-    const { fullName, classId, birthDate, guardianPhone, phone } = body.data;
+    const { fullName, classId, birthDate, phone } = body.data;
+    // رقم ولي الأمر إجباري: من غيره إشعار الغياب والنتيجة مايوصلش
+    const guardianPhone = normalizePhone(body.data.guardianPhone ?? '');
+    if (!guardianPhone) throw badRequest('رقم ولي الأمر مطلوب لإنشاء كود الطالب', 'guardian_phone_required');
+    if (!EGYPT_MOBILE.test(guardianPhone)) {
+      throw badRequest(`رقم ولي الأمر غير صحيح: «${body.data.guardianPhone}». المطلوب 11 رقمًا يبدأ بـ010 أو 011 أو 012 أو 015`, 'invalid_guardian_phone');
+    }
 
     const cls = await db.query('select id, academic_year_id from classes where id = $1', [classId]);
     if (!cls.rows[0]) throw badRequest('الفصل غير موجود');
@@ -256,9 +266,11 @@ export function adminRoutes(db: Db): Router {
     for (const [i, line] of lines.entries()) {
       const parts = line.split(/[,\t;]/).map((x) => x.trim());
       const name = parts[0] ?? '';
-      const guardianPhone = parts[1] ?? '';
+      const guardianPhone = normalizePhone(parts[1] ?? '');
       if (i === 0 && /^(الاسم|اسم|name)/i.test(name)) continue; // رأس أعمدة من إكسل
       if (name.length < 3) { skipped.push({ line, reason: 'اسم أقل من ٣ أحرف' }); continue; }
+      if (!guardianPhone) { skipped.push({ line, reason: 'رقم ولي الأمر مطلوب في العمود الثاني' }); continue; }
+      if (!EGYPT_MOBILE.test(guardianPhone)) { skipped.push({ line, reason: 'رقم ولي الأمر غير صحيح (11 رقمًا يبدأ بـ01)' }); continue; }
       if (created.length >= 200) { skipped.push({ line, reason: 'الحد ٢٠٠ طالب في المرة' }); continue; }
       const dup = await db.query(
         `select 1 from students s join profiles p on p.id = s.profile_id
@@ -582,6 +594,87 @@ export function adminRoutes(db: Db): Router {
       entityId: req.params.id, ip: (req as any).ip, details: { componentId: body.data.componentId }
     });
     ok(res, { updated: true });
+  }));
+
+  // ---------------- رسائل أولياء الأمور (طابور المدير) ----------------
+  r.get('/notifications', wrap(async (req, res) => {
+    const onlyOpen = String(req.query.open ?? '1') !== '0';
+    ok(res, { rows: await listPending(db, onlyOpen) });
+  }));
+
+  r.post('/notifications/:id/sent', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const upd = await db.query(
+      `update pending_notifications set sent_at = now(), sent_by = $2
+        where id = $1 and sent_at is null returning id, kind, student_id`,
+      [req.params.id, user.id]
+    );
+    if (!upd.rows[0]) throw notFound('الرسالة غير موجودة أو أُرسلت بالفعل');
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'guardian_message.sent', entityType: 'student',
+      entityId: upd.rows[0].student_id, ip: (req as any).ip, details: { kind: upd.rows[0].kind }
+    });
+    ok(res, { sent: true });
+  }));
+
+  /** يفحص كل الطلاب النشطين ويجهّز رسائل الغياب اللي وصلت الحد. */
+  r.post('/notifications/scan', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const settings = await getSettings(db);
+    const threshold = Number(settings.absence_threshold ?? 3);
+    const students = await db.query(`select id from students where status='active'`);
+    let created = 0;
+    for (const st of students.rows as any[]) {
+      if (await queueAbsenceNotice(db, st.id, threshold)) created++;
+    }
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'guardian_messages.scanned', entityType: 'school',
+      ip: (req as any).ip, details: { created, threshold }
+    });
+    ok(res, { created, threshold });
+  }));
+
+  /** يجهّز رسائل نتيجة الترم لكل طالب عنده نتيجة منشورة في الفصل. */
+  r.post('/notifications/results', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ classId: z.string().uuid(), termId: z.string().uuid().optional().nullable() }).safeParse(req.body);
+    if (!body.success) throw badRequest('الفصل مطلوب');
+    const created = await queueTermResults(db, body.data.classId, body.data.termId ?? null);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'guardian_messages.results_prepared', entityType: 'class',
+      entityId: body.data.classId, ip: (req as any).ip, details: { created }
+    });
+    ok(res, { created });
+  }));
+
+  // ---------------- دفتر الحضور اليومي ----------------
+  r.get('/daily', wrap(async (req, res) => {
+    const classId = String(req.query.classId ?? '');
+    const date = String(req.query.date ?? todayInCairo());
+    if (!/^[0-9a-f-]{36}$/i.test(classId)) throw badRequest('الفصل مطلوب');
+    ok(res, { date, students: await dailyRoster(db, classId, date) });
+  }));
+
+  r.post('/daily', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({
+      classId: z.string().uuid(),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      entries: z.array(z.object({
+        studentId: z.string().uuid(),
+        status: z.enum(['present', 'absent', 'late', 'excused']),
+        note: z.string().max(200).optional().nullable()
+      })).min(1)
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest('بيانات الدفتر غير صحيحة');
+    const date = body.data.date ?? todayInCairo();
+    const result = await saveDaily(db, body.data.classId, date, body.data.entries, user.id);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'daily_attendance.saved', entityType: 'class',
+      entityId: body.data.classId, ip: (req as any).ip,
+      details: { date, count: result.saved, absent: result.absent }
+    });
+    ok(res, { saved: result.saved, absent: result.absent, newlyAbsent: result.newlyAbsent.length, date });
   }));
 
   // ---------------- نتيجة الترم ----------------

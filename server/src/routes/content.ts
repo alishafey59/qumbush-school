@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { todayInCairo } from '../time.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -212,6 +213,26 @@ export function contentRoutes(db: Db): Router {
     );
     const classes = await db.query(`select id, name from classes where is_active order by name`);
     ok(res, { slots: rows.rows, classes: classes.rows });
+  }));
+
+  /** جدول الامتحانات: RLS تحدّده — الطالب فصلُه، ولي الأمر فصول أبنائه، المدرس امتحاناته. */
+  r.get('/exams/schedule', wrap(async (req, res) => {
+    requireAuth(req);
+    const rows = await db.query(
+      `select e.id, e.title, to_char(e.exam_date, 'YYYY-MM-DD') as exam_date,
+              e.max_score::float8 as max_score, e.weight::float8 as weight,
+              s.name as subject_name, c.name as class_name,
+              coalesce(sc.name, 'غير محدد') as component_name
+         from exams e
+         join subjects s on s.id = e.subject_id
+         join classes c on c.id = e.class_id
+         left join subject_components sc on sc.id = e.component_id
+        where e.exam_date is not null
+          and e.exam_date >= (now() at time zone 'Africa/Cairo')::date - 7
+        order by e.exam_date, s.name
+        limit 100`
+    );
+    ok(res, { exams: rows.rows, today: todayInCairo() });
   }));
 
   r.post('/timetable', wrap(async (req, res) => {

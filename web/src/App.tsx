@@ -16,6 +16,8 @@ import AdminExams from './pages/admin/Exams';
 import AdminImport from './pages/admin/Import';
 import AdminComponents from './pages/admin/Components';
 import ResultsPage from './pages/shared/Results';
+import DailyRegister from './pages/shared/DailyRegister';
+import AdminNotifications from './pages/admin/Notifications';
 import StudentDashboard from './pages/student/Dashboard';
 import GuardianDashboard from './pages/guardian/Dashboard';
 import ChangePassword from './pages/ChangePassword';
@@ -53,6 +55,8 @@ export default function App() {
 
       <Route path="/admin" element={<Guard role="admin"><AdminDashboard /></Guard>} />
       <Route path="/admin/students" element={<Guard role="admin"><AdminStudents /></Guard>} />
+      <Route path="/admin/daily" element={<Guard role="admin"><DailyRegister /></Guard>} />
+      <Route path="/admin/notifications" element={<Guard role="admin"><AdminNotifications /></Guard>} />
       <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
       <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
       <Route path="/admin/exams" element={<Guard role="admin"><AdminExams /></Guard>} />
@@ -68,13 +72,16 @@ export default function App() {
 
       <Route path="/teacher" element={<Guard role="teacher"><TeacherDashboard /></Guard>} />
       <Route path="/teacher/attendance" element={<Guard role="teacher"><TeacherAttendance /></Guard>} />
+      <Route path="/teacher/daily" element={<Guard role="teacher"><DailyRegister /></Guard>} />
       <Route path="/teacher/exams/:examId/grades" element={<Guard role="teacher"><TeacherGradeEntry /></Guard>} />
       <Route path="/teacher/content" element={<Guard role="teacher"><ContentPage /></Guard>} />
       <Route path="/teacher/files" element={<Guard role="teacher"><FilesPage /></Guard>} />
       <Route path="/teacher/timetable" element={<Guard role="teacher"><TimetablePage /></Guard>} />
       <Route path="/teacher/export" element={<Guard role="teacher"><ExportPage /></Guard>} />
       <Route path="/student" element={<Guard role="student"><StudentDashboard /></Guard>} />
+      <Route path="/student/timetable" element={<Guard role="student"><TimetablePage /></Guard>} />
       <Route path="/guardian" element={<Guard role="guardian"><GuardianDashboard /></Guard>} />
+      <Route path="/guardian/timetable" element={<Guard role="guardian"><TimetablePage /></Guard>} />
 
       <Route path="/results" element={<Guard role={user?.role ?? 'student'}><ResultsPage /></Guard>} />
       <Route path="/messages" element={<Guard role={user?.role ?? 'student'}><MessagesPage /></Guard>} />

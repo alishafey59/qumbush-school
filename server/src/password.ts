@@ -40,3 +40,12 @@ export function randomPin(): string {
 export function randomToken(): string {
   return randomBytes(32).toString('base64url');
 }
+
+const PW_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+/** كلمة مرور عشوائية للحسابات المبدئية. لا تُخزَّن في الكود ولا في المستودع. */
+export function randomPassword(len = 14): string {
+  const bytes = randomBytes(len);
+  let out = '';
+  for (const b of bytes) out += PW_ALPHABET[b % PW_ALPHABET.length];
+  return out;
+}

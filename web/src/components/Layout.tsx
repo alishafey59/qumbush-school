@@ -12,6 +12,8 @@ export const NAV: Record<string, NavItem[]> = {
   admin: [
     { to: '/admin', label: 'لوحة التحكم', icon: <IconHome />, end: true },
     { to: '/admin/students', label: 'الطلاب', icon: <IconUsers /> },
+    { to: '/admin/daily', label: 'الدفتر اليومي', icon: <IconCalendar /> },
+    { to: '/admin/notifications', label: 'رسائل أولياء الأمور', icon: <IconBell /> },
     { to: '/admin/staff', label: 'المدرسون وأولياء الأمور', icon: <IconTeacher /> },
     { to: '/admin/grades', label: 'مراجعة الدرجات', icon: <IconChart /> },
     { to: '/admin/exams', label: 'الامتحانات', icon: <IconBook /> },
@@ -30,6 +32,7 @@ export const NAV: Record<string, NavItem[]> = {
   teacher: [
     { to: '/teacher', label: 'لوحة المدرس', icon: <IconHome />, end: true },
     { to: '/teacher/attendance', label: 'تسجيل الحضور', icon: <IconUsers /> },
+    { to: '/teacher/daily', label: 'الدفتر اليومي', icon: <IconCalendar /> },
     { to: '/teacher/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
     { to: '/teacher/files', label: 'الملفات', icon: <IconFile /> },
     { to: '/teacher/timetable', label: 'الجدول', icon: <IconCalendar /> },
@@ -38,11 +41,13 @@ export const NAV: Record<string, NavItem[]> = {
   ],
   student: [
     { to: '/student', label: 'صفحتي', icon: <IconHome />, end: true },
+    { to: '/student/timetable', label: 'الجدول والامتحانات', icon: <IconCalendar /> },
     { to: '/results', label: 'نتيجتي', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
   ],
   guardian: [
     { to: '/guardian', label: 'متابعة الأبناء', icon: <IconHome />, end: true },
+    { to: '/guardian/timetable', label: 'الجدول والامتحانات', icon: <IconCalendar /> },
     { to: '/results', label: 'النتيجة', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
   ]

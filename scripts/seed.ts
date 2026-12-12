@@ -4,12 +4,9 @@
  *          npm run db:seed -- --reset   (يمسح البيانات التجريبية ويعيد إنشاءها)
  */
 import fs from 'node:fs';
-import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { getDb, migrate, dbContext } from '../server/src/db.js';
-import { hashSecret, randomCode, randomPin } from '../server/src/password.js';
-
-const genPassword = () => randomBytes(12).toString('base64url');
+import { hashSecret, randomCode, randomPassword, randomPin } from '../server/src/password.js';
 
 const reset = process.argv.includes('--reset');
 const force = process.argv.includes('--force');
@@ -37,6 +34,13 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
       restart identity cascade`);
     console.log('تم مسح البيانات القديمة.');
   }
+
+  // كلمات مرور عشوائية لكل حساب مبدئي — لا باسوردات ثابتة في الكود
+  const staffPasswords: Record<string, string> = {};
+  const staffPass = (username: string) => {
+    if (!staffPasswords[username]) staffPasswords[username] = randomPassword();
+    return staffPasswords[username];
+  };
 
   const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows[0];
   const qa = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows;
@@ -70,14 +74,11 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
     ['كريم أحمد محمود', 't.karim', 'SCI', ['2/1', '3/1']]
   ] as [string, string, string, string[]][];
   const teachers: Record<string, any> = {};
-  const staffPasswords: Record<string, string> = {};
   let tn = 0;
   for (const [fullName, username, subj, classNames] of teacherDefs) {
     tn++;
-    const pw = genPassword();
-    staffPasswords[username] = pw;
-    const p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('teacher',$1,$2,$3,$4,true) returning id`,
-      [fullName, username, hashSecret(pw), `0100000${String(tn).padStart(4, '0')}`]);
+    const p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password, phone) values ('teacher',$1,$2,$3,true,$4) returning id`,
+      [fullName, username, hashSecret(staffPass(username)), `0100000${String(tn).padStart(4, '0')}`]);
     const t = await q(`insert into teachers (profile_id, employee_no, phone) values ($1,$2,$3) returning id`,
       [p.id, `T-${String(tn).padStart(3, '0')}`, `0100000${String(tn).padStart(4, '0')}`]);
     teachers[username] = { id: t.id, profileId: p.id, subject: subjects[subj], fullName };
@@ -113,21 +114,17 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
   }
 
   // ---------- أولياء الأمور ----------
-  const g1pw = genPassword(); staffPasswords['g.mahmoud'] = g1pw;
-  const g1p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('guardian','محمود عبد الرحمن السيد','g.mahmoud',$1,'01000001111',true) returning id`, [hashSecret(g1pw)]);
+  const g1p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password, phone) values ('guardian','محمود عبد الرحمن السيد','g.mahmoud',$1,true,'01000001111') returning id`, [hashSecret(staffPass('g.mahmoud'))]);
   const g1 = await q(`insert into guardians (profile_id, phone, relation) values ($1,'01000001111','father') returning id`, [g1p.id]);
-  const g2pw = genPassword(); staffPasswords['g.samia'] = g2pw;
-  const g2p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('guardian','سامية عبد الله محمد','g.samia',$1,'01000002222',true) returning id`, [hashSecret(g2pw)]);
+  const g2p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password, phone) values ('guardian','سامية عبد الله محمد','g.samia',$1,true,'01000002222') returning id`, [hashSecret(staffPass('g.samia'))]);
   const g2 = await q(`insert into guardians (profile_id, phone, relation) values ($1,'01000002222','mother') returning id`, [g2p.id]);
   await q(`insert into guardian_students (guardian_id, student_id, relation) values ($1,$2,'father')`, [g1.id, students[0].id]);
   await q(`insert into guardian_students (guardian_id, student_id, relation) values ($1,$2,'father')`, [g1.id, students[4].id]);
   await q(`insert into guardian_students (guardian_id, student_id, relation) values ($1,$2,'mother')`, [g2.id, students[1].id]);
 
   // ---------- المدير ----------
-  // كلمة المرور هنا تجريبية فقط، والحساب مجبر على تغييرها عند أول دخول فعلي.
-  const adminPw = genPassword();
-  staffPasswords['admin'] = adminPw;
-  const admin = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password) values ('admin','أ. عبد الرحيم قمبش','admin',$1,true) returning id`, [hashSecret(adminPw)]);
+  // كلمة المرور تُولَّد عشوائيًا وتُطبع مرة واحدة، والحساب مجبر على تغييرها عند أول دخول.
+  const admin = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password) values ('admin','أ. عبد الرحيم قمبش','admin',$1,true) returning id`, [hashSecret(staffPass('admin'))]);
 
   // ---------- امتحانات ودرجات ----------
   const examDefs = [
@@ -251,17 +248,15 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
     await q(`insert into settings (key, value) values ($1,$2::jsonb) on conflict (key) do update set value=excluded.value`, [k, JSON.stringify(v)]);
   }
 
+  // الصيغة متوافقة مع ما يستخدمه الناشر: "username / password" في سطر واحد
+  const staffLines = Object.entries(staffPasswords).map(([u, pw]) => `  ${u} / ${pw}`);
   const lines = [
     'بيانات الدخول التجريبية — مدرسة قمبش الثانوية المشتركة',
-    '⚠️  بيانات وهمية للتجربة فقط. كلمات المرور مولّدة عشوائيًا، وكل حساب مجبر على تغييرها عند أول دخول.',
+    '⚠️  بيانات وهمية للتجربة فقط. كل كلمة مرور هنا مولّدة عشوائيًا لهذا التشغيل،',
+    '    وكل حساب كادر مجبر على تغييرها عند أول دخول.',
     '',
-    `المدير:      admin / ${staffPasswords['admin']}`,
-    `مدرس:        t.salah / ${staffPasswords['t.salah']}   (رياضيات)`,
-    `مدرس:        t.mona / ${staffPasswords['t.mona']}    (لغة عربية)`,
-    `مدرس:        t.hoda / ${staffPasswords['t.hoda']}    (إنجليزي)`,
-    `مدرس:        t.karim / ${staffPasswords['t.karim']}   (علوم)`,
-    `ولي أمر:     g.mahmoud / ${staffPasswords['g.mahmoud']} (وليان)`,
-    `ولي أمر:     g.samia / ${staffPasswords['g.samia']}   (بنت واحدة)`,
+    'حسابات الكادر (اسم المستخدم  كلمة المرور):',
+    ...staffLines,
     '',
     'أكواد الطلاب:',
     ...credentials.map((c) => `  ${c.className}  ${c.code}  PIN ${c.pin}  ${c.name}`)

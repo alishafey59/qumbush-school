@@ -41,7 +41,7 @@ export default function AdminStudents() {
     setBusy(true); setFormErr('');
     try {
       const res = await api.post<{ credentials: { code: string; pin: string } }>('/admin/students', {
-        fullName: form.fullName, classId: form.classId, guardianPhone: form.guardianPhone || null
+        fullName: form.fullName, classId: form.classId, guardianPhone: form.guardianPhone
       });
       setCreds({ ...res.credentials, name: form.fullName });
       setCreateOpen(false);
@@ -157,8 +157,17 @@ export default function AdminStudents() {
             <Select value={form.classId} onChange={(v) => setForm({ ...form, classId: v })} placeholder="اختر الفصل"
               options={(data?.classes ?? []).map((c) => ({ value: c.id, label: `فصل ${c.name} — الصف ${c.grade_level}` }))} />
           </Field>
-          <Field label="هاتف ولي الأمر (اختياري)" hint="يُستخدم للتواصل فقط، ولا يظهر للطلاب.">
-            <input className="input" dir="ltr" value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} />
+          <Field label="هاتف ولي الأمر" hint="مطلوب: عليه يوصل إشعار الغياب ورسالة النتيجة. 11 رقمًا يبدأ بـ010/011/012/015.">
+            <input
+              className="input"
+              dir="ltr"
+              required
+              inputMode="numeric"
+              pattern="01[0125][0-9]{8}"
+              title="11 رقمًا يبدأ بـ010 أو 011 أو 012 أو 015"
+              value={form.guardianPhone}
+              onChange={(e) => setForm({ ...form, guardianPhone: e.target.value.replace(/[^\d]/g, '').slice(0, 11) })}
+            />
           </Field>
           {formErr && <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{formErr}</div>}
           <p className="text-[11px] leading-relaxed text-ink/45">سيُنشأ كود دخول ورقم سري تلقائيًا. الرقم السري يظهر مرة واحدة فقط.</p>
