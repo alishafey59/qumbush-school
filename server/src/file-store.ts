@@ -66,6 +66,16 @@ export async function brokenFiles(db: Db): Promise<{ file_id: string; storage_pa
   return r.rows;
 }
 
+/** الملفات المكسورة اللي لسه ما اتبلّغش عنها (مرة واحدة لكل ملف). */
+export async function alertableFiles(db: Db): Promise<{ file_id: string; storage_path: string }[]> {
+  const r = await db.query<{ file_id: string; storage_path: string }>(`select * from files_to_alert()`);
+  return r.rows;
+}
+
+export async function markFileAlerted(db: Db, fileId: string): Promise<void> {
+  await db.query(`insert into file_alerts (file_id) values ($1) on conflict (file_id) do nothing`, [fileId]);
+}
+
 /**
  * نقل ملفات القرص القديمة للداتابيز — مرة واحدة، وبلا أثر لو مفيش ملفات.
  * الترحيل نفسه مابيقراش القرص، فالنقل بيحصل عند الإقلاع.

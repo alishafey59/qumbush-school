@@ -1,7 +1,7 @@
 import { config } from './config.js';
 import { getDb, migrate, dbContext } from './db.js';
 import { createApp } from './app.js';
-import { brokenFiles, importLegacyFiles } from './file-store.js';
+import { alertableFiles, importLegacyFiles, markFileAlerted } from './file-store.js';
 import { notify } from './notify.js';
 
 const db = await getDb();
@@ -20,7 +20,8 @@ try {
 
 // فحص إقلاع: ملفات مسجّلة من غير بايتات → لوج + إشعار للمدير
 try {
-  const broken = await dbContext.run({ profileId: null, asOwner: true }, () => brokenFiles(db));
+  // مرة واحدة لكل ملف: الملف اللي اتبلّغ عنه بيتعلّم في file_alerts
+  const broken = await dbContext.run({ profileId: null, asOwner: true }, () => alertableFiles(db));
   if (broken.length) {
     console.log(`  ⚠️  ${broken.length} ملف محتواه ناقص (التحميل هيرجع 404): ${broken.slice(0, 5).map((b) => b.storage_path).join(', ')}`);
     await dbContext.run({ profileId: null, asOwner: true }, async () => {
@@ -35,6 +36,7 @@ try {
           link: '/admin/files'
         });
       }
+      for (const b of broken) await markFileAlerted(db, b.file_id);
     });
   }
 } catch (e) {

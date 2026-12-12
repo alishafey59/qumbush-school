@@ -104,6 +104,11 @@ export function fileRoutes(db: Db): Router {
     }).safeParse(req.body);
     if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات الملف غير مكتملة');
     const d = body.data;
+    // ملف بلا فصل مالوش معنى لمدرس: كان بيرجّع ٥٠٠ (INSERT..RETURNING بيطبّق سياسة
+    // القراءة، وقراءة المدرس بتشترط فصلاً). القرار: رفض واضح مش رفع صامت.
+    if (!d.classId && user.role === 'teacher') {
+      throw badRequest('اختر الفصل اللي الملف بتاعه. المدرس مايرفعش ملف على مستوى المدرسة.', 'class_required');
+    }
     if (isBlockedMime(d.mimeType)) throw badRequest('الفيديو والصوت غير مسموحين في ملفات المدرسة', 'mime_not_allowed');
     if (!ALLOWED_MIME.includes(d.mimeType)) throw badRequest('نوع الملف غير مسموح', 'mime_not_allowed');
     const buf = Buffer.from(d.dataBase64, 'base64');

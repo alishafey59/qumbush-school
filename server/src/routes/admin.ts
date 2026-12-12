@@ -1323,7 +1323,7 @@ export function adminRoutes(db: Db): Router {
     if (row.status !== 'pending') throw badRequest('تمت معالجة هذا الطلب بالفعل');
     if (!row.profile_id) throw badRequest('لا يوجد حساب مطابق لهذه البيانات. ابحث عن الطالب أو المستخدم وأعد الإصدار يدويًا.');
 
-    const target = (await db.query(`select role, teacher_id, student_id, guardian_id, is_active from profile_contact($1)`, [row.profile_id])).rows[0];
+    const target = (await db.query(`select role, teacher_id, student_id, guardian_id, is_active from contact_for($1)`, [row.profile_id])).rows[0];
     if (!target || !target.is_active) throw badRequest('الحساب غير نشط. فعّله أولًا.');
 
     let credentials: any;
@@ -1473,6 +1473,11 @@ export function adminRoutes(db: Db): Router {
     const tmp = (req as any).file?.path as string | undefined;
     const settings = await getSettings(db);
     const budget = Math.max(1, Number(settings.file_budget_mb ?? 300)) * 1024 * 1024;
+    // ذروة الرام أثناء الاسترجاع: الرقم اللي بيتقاس على الحي، مش تخمين.
+    const rssNow = () => Math.round(process.memoryUsage().rss / 1048576);
+    const rssBase = rssNow();
+    let rssPeak = rssBase;
+    const sampler = setInterval(() => { rssPeak = Math.max(rssPeak, rssNow()); }, 100);
     let dir: string | null = null;
     try {
       if (String(req.body?.confirm ?? '') !== RESTORE_CONFIRM_WORD) {
@@ -1493,11 +1498,15 @@ export function adminRoutes(db: Db): Router {
         },
         ip: clientIp(req)
       });
+      const memPeakMb = Math.max(0, rssPeak - rssBase);
+      console.log(`  استرجاع: ${result.files} ملف · ذروة الرام +${memPeakMb} ميجا (أساس ${rssBase} ميجا)`);
       ok(res, {
         ...result,
+        memory: { baseMb: rssBase, peakMb: rssPeak, deltaMb: memPeakMb },
         restoredFrom: { schoolName: summary.schoolName, exportedAt: summary.exportedAt, students: summary.students, classes: summary.classes }
       });
     } finally {
+      clearInterval(sampler);
       if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* اتنضف */ } }
       if (tmp) { try { fs.unlinkSync(tmp); } catch { /* اتمسح */ } }
     }

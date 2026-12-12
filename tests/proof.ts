@@ -384,10 +384,65 @@ const privOwner = await owner(() => db.query<{ v: boolean }>(`select is_privileg
 const privUser = await dbContext.run({ profileId: tLogin.body.data.user.id }, () => db.query<{ v: boolean }>(`select is_privileged() as v`));
 check('سياق المالك معروف بعلامة صريحة', privOwner.rows[0].v === true);
 check('وسياق المستخدم مش مالك', privUser.rows[0].v === false);
-const anonEnroll = await dbContext.run({ profileId: null }, () => db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [ownClass.id]));
-check('وبلا سياق مستخدم: قايمة الفصل صفر (مش مالك بالغياب)', Number(anonEnroll.rows[0].n) === 0, String(anonEnroll.rows[0].n));
+let anonEnrollN = -1;
+try {
+  const r = await dbContext.run({ profileId: null }, () => db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [ownClass.id]));
+  anonEnrollN = Number(r.rows[0].n);
+} catch { anonEnrollN = 0; }   // مرفوض = صفر وصول، وده المطلوب
+check('وبلا سياق مستخدم: قايمة الفصل صفر أو مرفوضة (مش مالك بالغياب)', anonEnrollN === 0, String(anonEnrollN));
 const ownerEnroll = await owner(() => db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [ownClass.id]));
 check('وسياق المالك لسه بيشوف القايمة (control > 0)', Number(ownerEnroll.rows[0].n) > 0, String(ownerEnroll.rows[0].n));
+
+// profile_contact اتشالت خالص، ومفيش دالة متاحة لـPUBLIC
+let legacyGone = false;
+try {
+  await dbContext.run({ profileId: null }, () => db.query(`select * from profile_contact($1)`, [kidOfGuardian.guardian_profile]));
+} catch { legacyGone = true; }
+check('profile_contact القديمة اتشالت (مفيش جلسة = مفيش وصول)', legacyGone);
+const publicGrants = (await q(`select count(*)::int as n from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proacl is null and p.prokind = 'f'`)).rows[0].n;
+check('مفيش دالة واحدة سايبة الترخيص الافتراضي لـPUBLIC', Number(publicGrants) === 0, `${publicGrants} دالة`);
+// الضابط الموجب لمسار «نسيت كلمة السر»: عدّاد المحاولات لازم يشتغل قبل الدخول
+const appAuthThrottle = await dbContext.run({ profileId: null }, () =>
+  db.query<{ limited: boolean }>(`select bump_throttle($1, 100, 10) as limited`, [`proof:preauth:${Date.now()}`]));
+check('ومسار «نسيت كلمة السر» لسه شغال قبل الدخول (control: عدّاد المحاولات بيشتغل)',
+  appAuthThrottle.rows.length === 1 && appAuthThrottle.rows[0].limited === false);
+
+// ---------- أرقام أهالي من غير جلسة: نفس الهجوم اللي المراجع عمله ----------
+const targetStudent = (await q(`select s.id, s.profile_id, e.class_id from students s
+  join enrollments e on e.student_id = s.id and e.status='active' where s.guardian_phone is not null limit 1`)).rows[0];
+const targetInOwnClass = (await q(`select s.id, s.profile_id from students s
+  join enrollments e on e.student_id = s.id and e.status='active' where e.class_id=$1 and s.guardian_phone is not null limit 1`, [ownClass.id])).rows[0];
+const callAs = async (profileId: string | null, sql: string, params: any[]) => {
+  try {
+    const r = await dbContext.run({ profileId }, () => db.query<{ n: number }>(sql, params));
+    return Number(r.rows[0]?.n ?? 0);
+  } catch { return 0; }   // مرفوض = صفر وصول
+};
+// من غير جلسة
+const anonContacts = await callAs(null, `select count(*)::int as n from student_guardian_contacts(array[$1]::uuid[])`, [targetStudent.id]);
+const anonTarget = await callAs(null, `select count(*)::int as n from student_message_target($1)`, [targetStudent.id]);
+check('من غير جلسة: أرقام أولياء الأمور = صفر', anonContacts === 0, String(anonContacts));
+check('من غير جلسة: الاسم والرقم من student_message_target = صفر', anonTarget === 0, String(anonTarget));
+let legacyRecoveryGone = false;
+try { await dbContext.run({ profileId: null }, () => db.query(`select * from resolve_recovery_target('phone','01000000000')`)); }
+catch { legacyRecoveryGone = true; }
+check('resolve_recovery_target اتشالت (مش بترجّع معرّف بروفايل لأي حد)', legacyRecoveryGone);
+// طالب بيحاول يقرا ولي أمر طالب تاني
+const studentAnon = await callAs(targetInOwnClass.profile_id, `select count(*)::int as n from student_guardian_contacts(array[$1]::uuid[])`, [targetStudent.id]);
+check('طالب مش ولي أمر: أرقام طالب تاني = صفر', studentAnon === 0, String(studentAnon));
+// ضوابط موجبة
+const teacherContacts = await callAs(tLogin.body.data.user.id, `select count(*)::int as n from student_guardian_contacts(array[$1]::uuid[])`, [targetInOwnClass.id]);
+check('مدرس فصله: بيشوف رقم ولي الأمر (control: صف)', teacherContacts === 1, String(teacherContacts));
+const teacherTarget = await callAs(tLogin.body.data.user.id, `select count(*)::int as n from student_message_target($1)`, [targetInOwnClass.id]);
+check('ومدرس فصله: student_message_target لسه شغالة (control: صف)', teacherTarget === 1, String(teacherTarget));
+const adminContacts = await callAs(tLogin.body.data.user.id === '' ? null : (await q(`select id from profiles where username='admin'`)).rows[0].id,
+  `select count(*)::int as n from student_guardian_contacts(array[$1]::uuid[])`, [targetStudent.id]);
+check('والمدير بيشوف رقم أي طالب (control: صف)', adminContacts === 1, String(adminContacts));
+const guardianContacts = (await q(`select g.profile_id, gs.student_id from guardian_students gs join guardians g on g.id=gs.guardian_id
+  join students s on s.id=gs.student_id where s.guardian_phone is not null limit 1`)).rows[0];
+const guardianSeesOwn = await callAs(guardianContacts.profile_id, `select count(*)::int as n from student_guardian_contacts(array[$1]::uuid[])`, [guardianContacts.student_id]);
+check('وولي الأمر بيشوف رقمه هو (control: صف)', guardianSeesOwn === 1, String(guardianSeesOwn));
 
 // contact_for: العلاقة الأول، وبعدها اللي مسموح بس
 const kidOfGuardian = (await q(`select s.profile_id as kid_profile, g.profile_id as guardian_profile
@@ -1016,6 +1071,26 @@ check('الرفع الجديد يتوقف برسالة واضحة = 400 storage_
   blockedUpload.status === 400 && blockedUpload.body?.error?.code === 'storage_full', JSON.stringify(blockedUpload.body?.error ?? {}));
 const stillDl = await admin('GET', `/files/${dbFile.body?.data?.id}/download`);
 check('والتحميل لسه شغال والمساحة ممتلئة = 200', stillDl.status === 200, String(stillDl.status));
+// ---------- 51) رفع ملف بلا فصل = ٤٠٠ واضح (كان ٥٠٠) ----------
+const noClassUpload = await teacher('POST', '/files', {
+  title: 'ملف بلا فصل', visibility: 'school', filename: 'x.txt', mimeType: 'text/plain',
+  dataBase64: Buffer.from('x').toString('base64')
+});
+check('المدرس: رفع بلا فصل = 400 برسالة واضحة (مش 500)',
+  noClassUpload.status === 400 && noClassUpload.body?.error?.code === 'class_required',
+  JSON.stringify(noClassUpload.body?.error ?? {}));
+const withClassUpload = await teacher('POST', '/files', {
+  title: 'ملف بفصل', classId: ownClass.id, visibility: 'class', filename: 'y.txt', mimeType: 'text/plain',
+  dataBase64: Buffer.from('y').toString('base64')
+});
+check('ونفس المدرس برفع لفصله عادي (control: 201)', withClassUpload.status === 201, JSON.stringify(withClassUpload.body?.error ?? {}));
+const adminSchoolFile = await admin('POST', '/files', {
+  title: 'ملف على مستوى المدرسة', visibility: 'school', filename: 'z.txt', mimeType: 'text/plain',
+  dataBase64: Buffer.from('z').toString('base64')
+});
+check('والمدير لسه بيرفع ملف على مستوى المدرسة (control: 201 — مفيش 500)',
+  adminSchoolFile.status === 201, JSON.stringify(adminSchoolFile.body?.error ?? {}));
+
 // ---------- 49) ثغرة file_blob: نفس هجوم المراجع ----------
 // المراجع أثبت إن طالب من فصل تاني قرا بايتات ملف مش بتاعه، ومن غير جلسة كمان،
 // لأن file_blob كانت SECURITY DEFINER بلا فحص جوّاها. الحد بقى في الداتابيز.
