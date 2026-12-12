@@ -29,10 +29,7 @@ function seedPassword(username: string): string {
   throw new Error(`لم أجد كلمة مرور ${username} في ${f}`);
 }
 const ADMIN_PW = seedPassword('admin');
-const TEACHER_PW = seedPassword('t.salah');
-const GUARDIAN_PW = seedPassword('g.mahmoud');
 
-// الحسابات المزروعة عليها إجبار تغيير كلمة المرور: نغيّرها قبل استخدام الحساب
 async function unblockStaff(client: any, username: string) {
   const r = await client('POST', '/auth/change-password', { currentPassword: seedPassword(username), newPassword: 'TestPass@2026!' });
   if (r.status !== 200) throw new Error(`تعذّر تغيير كلمة المرور المبدئية لـ${username}: ${r.status}`);
@@ -688,6 +685,39 @@ const notKid = (await q(
 check('ولي الأمر ممنوع من نتيجة طالب آخر = 403', (await resGuardian('GET', `/guardian/children/${notKid}/result`)).status === 403);
 check('المدرس ممنوع من نتيجة الفصل = 403', (await teacher('GET', `/admin/results?classId=${ownClass.id}`)).status === 403);
 check('الطالب ممنوع من نتيجة الفصل كله = 403', (await studentA2('GET', `/admin/results?classId=${ownClass.id}`)).status === 403);
+
+// ---------- 26) مكوّنات التقييم (أعمال السنة + الامتحان) ----------
+const compsEmpty = await admin('GET', `/admin/components?subjectId=${mathSubj}`);
+check('مكوّنات المادة تُقرأ (تبدأ فاضية)', compsEmpty.status === 200 && compsEmpty.body.data.components.length === 0,
+  JSON.stringify(compsEmpty.body?.data ?? compsEmpty.body?.error));
+const badWeights = await admin('PUT', '/admin/components', {
+  subjectId: mathSubj, components: [{ name: 'أعمال السنة', weight: 40 }, { name: 'امتحان الترم', weight: 50 }]
+});
+check('أوزان ≠ ١٠٠ مرفوضة برسالة تقول الناقص بالظبط',
+  badWeights.status === 400 && /ناقص 10/.test(badWeights.body?.error?.message ?? ''),
+  JSON.stringify(badWeights.body?.error ?? {}));
+const compsOk = await admin('PUT', '/admin/components', {
+  subjectId: mathSubj, components: [{ name: 'أعمال السنة', weight: 40 }, { name: 'امتحان الترم', weight: 60 }]
+});
+check('حفظ مكوّنات ٤٠٪ / ٦٠٪', compsOk.status === 200 && compsOk.body.data.total === 100, JSON.stringify(compsOk.body?.error ?? ''));
+const compsAfter = await admin('GET', `/admin/components?subjectId=${mathSubj}`);
+check('المكوّنات محفوظة بالأوزان (control > 0)',
+  compsAfter.body.data.components.length === 2 && compsAfter.body.data.total === 100,
+  JSON.stringify(compsAfter.body?.data?.components ?? []));
+const exLinked = await admin('POST', '/admin/exams', {
+  title: 'امتحان مربوط بمكوّن', classId: ownClass.id, subjectId: mathSubj, teacherId: salahTid, maxScore: 20
+});
+check('الامتحان الجديد يُربط بمكوّن الامتحان تلقائيًا', !!exLinked.body?.data?.componentId,
+  JSON.stringify(exLinked.body?.data ?? exLinked.body?.error));
+check('فصل الامتحان عن المكوّن يعمل',
+  (await admin('PATCH', `/admin/exams/${exLinked.body.data.examId}/component`, { componentId: null })).status === 200);
+check('المدرس ممنوع من تعديل المكوّنات = 403',
+  (await teacher('PUT', '/admin/components', { subjectId: mathSubj, components: [{ name: 'x', weight: 100 }] })).status === 403);
+const defs = await admin('POST', '/admin/components/defaults');
+check('القيم الافتراضية ٤٠/٦٠ تُطبَّق على مواد الترم (control > 0)',
+  defs.status === 200 && defs.body.data.subjects > 0, JSON.stringify(defs.body?.data ?? defs.body?.error));
+check('تطبيق الافتراضي مسجّل في سجل العمليات',
+  (await q(`select count(*)::int as n from audit_logs where action='components.defaults_applied'`)).rows[0].n > 0);
 
 server.close();
 await db.close();

@@ -473,6 +473,117 @@ export function adminRoutes(db: Db): Router {
     ok(res, created.rows[0], 201);
   }));
 
+  // ---------------- مكوّنات التقييم (أعمال السنة / الامتحان) ----------------
+  r.get('/components', wrap(async (req, res) => {
+    const subjectId = String(req.query.subjectId ?? '');
+    if (!subjectId) throw badRequest('المادة مطلوبة');
+    const termId = req.query.termId ? String(req.query.termId) : null;
+    const term = termId
+      ? await db.query(`select id, name from terms where id=$1`, [termId])
+      : await db.query(`select id, name from terms where is_current limit 1`);
+    if (!term.rows[0]) throw badRequest('لا يوجد ترم حالي');
+    const rows = await db.query(
+      `select id, name, weight::float8 as weight, sort_order from subject_components
+        where subject_id=$1 and term_id=$2 order by sort_order, name`,
+      [subjectId, term.rows[0].id]
+    );
+    const total = rows.rows.reduce((a: number, r: any) => a + r.weight, 0);
+    ok(res, { term: term.rows[0], components: rows.rows, total: Math.round(total * 100) / 100 });
+  }));
+
+  r.put('/components', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({
+      subjectId: z.string().uuid(),
+      termId: z.string().uuid().optional().nullable(),
+      components: z.array(z.object({
+        name: z.string().trim().min(2).max(60),
+        weight: z.coerce.number().positive().max(100)
+      })).max(10)
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات المكوّنات غير صحيحة');
+    const term = body.data.termId
+      ? await db.query(`select id, academic_year_id from terms where id=$1`, [body.data.termId])
+      : await db.query(`select id, academic_year_id from terms where is_current limit 1`);
+    if (!term.rows[0]) throw badRequest('لا يوجد ترم حالي');
+    const sum = body.data.components.reduce((a, c) => a + c.weight, 0);
+    if (body.data.components.length && Math.abs(sum - 100) > 0.01) {
+      const diff = Math.round((100 - sum) * 100) / 100;
+      const msg = diff > 0
+        ? `مجموع الأوزان ${Math.round(sum * 100) / 100}٪ — ناقص ${diff}٪ للوصول إلى ١٠٠٪`
+        : `مجموع الأوزان ${Math.round(sum * 100) / 100}٪ — زايد ${Math.abs(diff)}٪ عن ١٠٠٪`;
+      throw badRequest(msg, 'weights_not_100');
+    }
+    await db.tx(async (tx) => {
+      // الامتحانات المرتبطة بمكوّنات المادة تُفصل قبل الحذف حتى لا تضيع
+      await tx.query(
+        `update exams set component_id = null where component_id in
+           (select id from subject_components where subject_id=$1 and term_id=$2)`,
+        [body.data.subjectId, term.rows[0].id]
+      );
+      await tx.query(`delete from subject_components where subject_id=$1 and term_id=$2`, [body.data.subjectId, term.rows[0].id]);
+      let i = 0;
+      for (const c of body.data.components) {
+        i++;
+        await tx.query(
+          `insert into subject_components (subject_id, academic_year_id, term_id, name, weight, sort_order)
+           values ($1,$2,$3,$4,$5,$6)`,
+          [body.data.subjectId, term.rows[0].academic_year_id, term.rows[0].id, c.name, c.weight, i]
+        );
+      }
+    });
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'components.saved', entityType: 'subject',
+      entityId: body.data.subjectId, ip: (req as any).ip, details: { count: body.data.components.length, sum }
+    });
+    ok(res, { saved: body.data.components.length, total: Math.round(sum * 100) / 100 });
+  }));
+
+  /** القيم الافتراضية: أعمال سنة ٤٠٪ + امتحان الترم ٦٠٪ لكل مواد الترم اللي لسه من غير مكوّنات. */
+  r.post('/components/defaults', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const term = await db.query(`select id, academic_year_id from terms where is_current limit 1`);
+    if (!term.rows[0]) throw badRequest('لا يوجد ترم حالي');
+    const subjects = await db.query(
+      `select s.id from subjects s where s.is_active
+         and not exists (select 1 from subject_components c where c.subject_id = s.id and c.term_id = $1)`,
+      [term.rows[0].id]
+    );
+    await db.tx(async (tx) => {
+      for (const sub of subjects.rows as any[]) {
+        await tx.query(
+          `insert into subject_components (subject_id, academic_year_id, term_id, name, weight, sort_order)
+           values ($1,$2,$3,'أعمال السنة',40,1), ($1,$2,$3,'امتحان الترم',60,2)`,
+          [sub.id, term.rows[0].academic_year_id, term.rows[0].id]
+        );
+      }
+    });
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'components.defaults_applied', entityType: 'term',
+      entityId: term.rows[0].id, ip: (req as any).ip, details: { subjects: subjects.rows.length }
+    });
+    ok(res, { subjects: subjects.rows.length });
+  }));
+
+  r.patch('/exams/:id/component', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ componentId: z.string().uuid().nullable() }).safeParse(req.body);
+    if (!body.success) throw badRequest('المكوّن غير صحيح');
+    const exam = await db.query(`select id, subject_id, term_id from exams where id=$1`, [req.params.id]);
+    if (!exam.rows[0]) throw notFound('الامتحان غير موجود');
+    if (body.data.componentId) {
+      const c = await db.query(`select 1 from subject_components where id=$1 and subject_id=$2 and term_id=$3`,
+        [body.data.componentId, exam.rows[0].subject_id, exam.rows[0].term_id]);
+      if (!c.rows.length) throw badRequest('هذا المكوّن ليس لمادة الامتحان أو لترمه');
+    }
+    await db.query(`update exams set component_id=$2 where id=$1`, [req.params.id, body.data.componentId]);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'exam.component_set', entityType: 'exam',
+      entityId: req.params.id, ip: (req as any).ip, details: { componentId: body.data.componentId }
+    });
+    ok(res, { updated: true });
+  }));
+
   // ---------------- نتيجة الترم ----------------
   r.get('/results', wrap(async (req, res) => {
     const classId = String(req.query.classId ?? '');
@@ -526,7 +637,8 @@ export function adminRoutes(db: Db): Router {
       maxScore: z.coerce.number().positive().max(1000),
       weight: z.coerce.number().positive().max(100).optional(),
       examDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
-      termId: z.string().uuid().optional().nullable()
+      termId: z.string().uuid().optional().nullable(),
+      componentId: z.string().uuid().optional().nullable()
     }).safeParse(req.body);
     if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات الامتحان غير مكتملة');
     const d = body.data;
@@ -555,12 +667,23 @@ export function adminRoutes(db: Db): Router {
           assignmentCreated = true;
         }
       }
+      // بلا اختيار: الامتحان ينتمي لمكوّن «امتحان الترم» لو المادة لها مكوّنات
+      let componentId = d.componentId ?? null;
+      if (!componentId) {
+        const def = await tx.query(
+          `select id from subject_components
+            where subject_id=$1 and term_id=$2 and name ilike '%امتحان%'
+            order by sort_order limit 1`,
+          [d.subjectId, term.rows[0].id]
+        );
+        componentId = def.rows[0]?.id ?? null;
+      }
       const exam = await tx.query(
-        `insert into exams (title, subject_id, class_id, term_id, teacher_id, max_score, weight, exam_date, created_by)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
-        [d.title, d.subjectId, d.classId, term.rows[0].id, d.teacherId || null, d.maxScore, d.weight ?? 1, d.examDate || null, user.id]
+        `insert into exams (title, subject_id, class_id, term_id, teacher_id, max_score, weight, exam_date, created_by, component_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+        [d.title, d.subjectId, d.classId, term.rows[0].id, d.teacherId || null, d.maxScore, d.weight ?? 1, d.examDate || null, user.id, componentId]
       );
-      return { examId: exam.rows[0].id, assignmentCreated };
+      return { examId: exam.rows[0].id, assignmentCreated, componentId };
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'exam.created', entityType: 'exam',

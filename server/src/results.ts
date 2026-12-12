@@ -140,12 +140,13 @@ export async function termResults(db: Db, classId: string, termId?: string | nul
       const percent = allGraded && weightsOk
         ? graded.reduce((a, b) => a + ((b.percent ?? 0) * b.weight) / 100, 0)
         : null;
+      const missing = buckets.filter((b) => b.exams === 0).map((b) => b.name);
       const note = !defined
         ? 'لا توجد مكوّنات معرّفة لهذه المادة، فالمجموع من كل الامتحانات المنشورة.'
         : !weightsOk
           ? `مجموع أوزان المكوّنات ${weightSum}٪ وليس ١٠٠٪.`
           : !allGraded
-            ? 'فيه مكوّن لسه من غير درجات منشورة.'
+            ? `لم تُدخل درجات: ${missing.join('، ')}.`
             : pendingCount > 0
               ? 'فيه درجات لم تُنشر بعد، فالنتيجة غير نهائية.'
               : null;

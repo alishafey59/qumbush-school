@@ -14,6 +14,7 @@ import TeacherAttendance from './pages/teacher/Attendance';
 import TeacherGradeEntry from './pages/teacher/GradeEntry';
 import AdminExams from './pages/admin/Exams';
 import AdminImport from './pages/admin/Import';
+import AdminComponents from './pages/admin/Components';
 import ResultsPage from './pages/shared/Results';
 import StudentDashboard from './pages/student/Dashboard';
 import GuardianDashboard from './pages/guardian/Dashboard';
@@ -55,6 +56,7 @@ export default function App() {
       <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
       <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
       <Route path="/admin/exams" element={<Guard role="admin"><AdminExams /></Guard>} />
+      <Route path="/admin/components" element={<Guard role="admin"><AdminComponents /></Guard>} />
       <Route path="/admin/import" element={<Guard role="admin"><AdminImport /></Guard>} />
       <Route path="/admin/content" element={<Guard role="admin"><ContentPage /></Guard>} />
       <Route path="/admin/files" element={<Guard role="admin"><FilesPage /></Guard>} />

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth, roleLabel, homeFor } from '../lib/auth';
+import { InstallButton } from './InstallButton';
 import {
   IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook, IconKey
 } from './Icons';
@@ -14,6 +15,7 @@ export const NAV: Record<string, NavItem[]> = {
     { to: '/admin/staff', label: 'المدرسون وأولياء الأمور', icon: <IconTeacher /> },
     { to: '/admin/grades', label: 'مراجعة الدرجات', icon: <IconChart /> },
     { to: '/admin/exams', label: 'الامتحانات', icon: <IconBook /> },
+    { to: '/admin/components', label: 'مكوّنات التقييم', icon: <IconChart /> },
     { to: '/results', label: 'نتيجة الترم', icon: <IconChart /> },
     { to: '/admin/import', label: 'استيراد الطلاب', icon: <IconUsers /> },
     { to: '/admin/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
@@ -123,6 +125,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
               {subtitle && <p className="truncate text-[11px] text-ink/50">{subtitle}</p>}
             </div>
             {actions}
+            <InstallButton />
             <div className="hidden sm:flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-1.5">
               <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-50 text-[11px] font-extrabold text-brand-700">
                 {user.fullName.slice(0, 1)}
