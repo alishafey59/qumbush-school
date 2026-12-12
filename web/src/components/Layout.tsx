@@ -1,0 +1,165 @@
+import { useState, type ReactNode } from 'react';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { useAuth, roleLabel, homeFor } from '../lib/auth';
+import {
+  IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook
+} from './Icons';
+
+export interface NavItem { to: string; label: string; icon: ReactNode; end?: boolean }
+
+export const NAV: Record<string, NavItem[]> = {
+  admin: [
+    { to: '/admin', label: 'لوحة التحكم', icon: <IconHome />, end: true },
+    { to: '/admin/students', label: 'الطلاب', icon: <IconUsers /> },
+    { to: '/admin/staff', label: 'المدرسون وأولياء الأمور', icon: <IconTeacher /> },
+    { to: '/admin/grades', label: 'مراجعة الدرجات', icon: <IconChart /> },
+    { to: '/admin/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
+    { to: '/admin/files', label: 'الملفات', icon: <IconFile /> },
+    { to: '/admin/timetable', label: 'الجدول الدراسي', icon: <IconCalendar /> },
+    { to: '/messages', label: 'الرسائل', icon: <IconBell /> },
+    { to: '/admin/export', label: 'تصدير التقارير', icon: <IconChart /> },
+    { to: '/admin/audit', label: 'سجل العمليات', icon: <IconShield /> },
+    { to: '/admin/settings', label: 'الإعدادات', icon: <IconSettings /> }
+  ],
+  teacher: [
+    { to: '/teacher', label: 'لوحة المدرس', icon: <IconHome />, end: true },
+    { to: '/teacher/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
+    { to: '/teacher/files', label: 'الملفات', icon: <IconFile /> },
+    { to: '/teacher/timetable', label: 'الجدول', icon: <IconCalendar /> },
+    { to: '/messages', label: 'الرسائل', icon: <IconBell /> },
+    { to: '/teacher/export', label: 'تصدير', icon: <IconChart /> }
+  ],
+  student: [
+    { to: '/student', label: 'صفحتي', icon: <IconHome />, end: true },
+    { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
+  ],
+  guardian: [
+    { to: '/guardian', label: 'متابعة الأبناء', icon: <IconHome />, end: true },
+    { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
+  ]
+};
+
+export function Crest({ size = 40 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 512 512" aria-hidden>
+      <rect width="512" height="512" rx="96" fill="#0B3B2C" />
+      <path d="M256 96l128 56v112c0 78-52 132-128 152-76-20-128-74-128-152V152z" fill="#0E4A38" stroke="#C6A15B" strokeWidth="12" />
+      <text x="256" y="316" fontFamily="Tajawal, Tahoma, sans-serif" fontSize="190" fontWeight="700" fill="#F6EEDC" textAnchor="middle">ق</text>
+    </svg>
+  );
+}
+
+export function Layout({ title, subtitle, children, actions }: { title: string; subtitle?: string; children: ReactNode; actions?: ReactNode }) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  if (!user) return null;
+  const items = NAV[user.role] ?? [];
+
+  const doLogout = async () => { await logout(); navigate('/login', { replace: true }); };
+
+  const sidebar = (
+    <div className="flex h-full flex-col bg-brand-800 text-white">
+      <div className="flex items-center gap-3 px-5 py-5 border-b border-white/10">
+        <Crest size={40} />
+        <div className="leading-tight">
+          <div className="text-sm font-extrabold">مدرسة قمبش</div>
+          <div className="text-[11px] text-brand-100/60">الثانوية المشتركة</div>
+        </div>
+      </div>
+      <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+        {items.map((it) => (
+          <NavLink
+            key={it.to}
+            to={it.to}
+            end={it.end}
+            onClick={() => setOpen(false)}
+            className={({ isActive }) => `nav-item ${isActive ? 'nav-item-active' : ''}`}
+          >
+            <span className="text-brand-200">{it.icon}</span>
+            <span>{it.label}</span>
+          </NavLink>
+        ))}
+      </nav>
+      <div className="border-t border-white/10 p-3">
+        <div className="mb-2 rounded-xl bg-white/5 px-3 py-2.5">
+          <div className="text-xs font-bold truncate">{user.fullName}</div>
+          <div className="text-[11px] text-brand-100/60">{roleLabel[user.role]}</div>
+        </div>
+        <button onClick={doLogout} className="nav-item w-full !text-brand-100/70">
+          <IconLogout size={18} />
+          <span>تسجيل الخروج</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex">
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{sidebar}</aside>
+
+      {open && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <div className="absolute inset-0 bg-ink/50" onClick={() => setOpen(false)} />
+          <div className="absolute inset-y-0 right-0 w-72 shadow-pop">{sidebar}</div>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 border-b border-line/70 bg-paper/90 backdrop-blur">
+          <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
+            <button className="lg:hidden rounded-lg p-2 text-ink/60 hover:bg-white" onClick={() => setOpen(true)} aria-label="القائمة">
+              <IconMenu size={20} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base font-extrabold sm:text-lg">{title}</h1>
+              {subtitle && <p className="truncate text-[11px] text-ink/50">{subtitle}</p>}
+            </div>
+            {actions}
+            <div className="hidden sm:flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-1.5">
+              <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-50 text-[11px] font-extrabold text-brand-700">
+                {user.fullName.slice(0, 1)}
+              </span>
+              <span className="text-xs font-bold">{user.fullName}</span>
+            </div>
+          </div>
+        </header>
+
+        {user.mustChangePassword && (
+          <div className="mx-auto w-full max-w-6xl px-4 pt-3 sm:px-6">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[11px] font-bold text-amber-800">
+              هذه كلمة مرور مبدئية. شاشة تغيير كلمة المرور لم تُبنَ بعد — اطلب من الإدارة تغييرها من إعدادات الحساب قبل الاستخدام الفعلي.
+            </div>
+          </div>
+        )}
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 pb-24 lg:pb-10">{children}</main>
+
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-line bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+          <div className="flex">
+            {items.slice(0, 4).map((it) => (
+              <NavLink key={it.to} to={it.to} end={it.end}
+                className={({ isActive }) => `flex flex-1 flex-col items-center gap-1 py-2.5 text-[10px] font-bold ${isActive ? 'text-brand-700' : 'text-ink/40'}`}>
+                {it.icon}
+                <span>{it.label.split(' ')[0]}</span>
+              </NavLink>
+            ))}
+            <button onClick={doLogout} className="flex flex-1 flex-col items-center gap-1 py-2.5 text-[10px] font-bold text-ink/40">
+              <IconLogout size={20} />
+              <span>خروج</span>
+            </button>
+          </div>
+        </nav>
+      </div>
+    </div>
+  );
+}
+
+export function SchoolFooter() {
+  return (
+    <footer className="border-t border-line/70 py-6 text-center text-[11px] text-ink/40">
+      مدرسة قمبش الثانوية المشتركة — نظام إدارة المدرسة
+    </footer>
+  );
+}
+
+export { IconBell, IconFile, IconCalendar, homeFor };

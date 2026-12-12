@@ -1,0 +1,69 @@
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth, homeFor, type Role } from './lib/auth';
+import Landing from './pages/Landing';
+import Login from './pages/Login';
+import NotFound from './pages/NotFound';
+import AdminDashboard from './pages/admin/Dashboard';
+import AdminStudents from './pages/admin/Students';
+import AdminStaff from './pages/admin/Staff';
+import AdminGrades from './pages/admin/Grades';
+import AdminAudit from './pages/admin/Audit';
+import AdminSettings from './pages/admin/Settings';
+import TeacherDashboard from './pages/teacher/Dashboard';
+import StudentDashboard from './pages/student/Dashboard';
+import GuardianDashboard from './pages/guardian/Dashboard';
+import ChangePassword from './pages/ChangePassword';
+import ContentPage from './pages/shared/Content';
+import FilesPage from './pages/shared/Files';
+import TimetablePage from './pages/shared/Timetable';
+import ExportPage from './pages/shared/Export';
+import MessagesPage from './pages/shared/Messages';
+
+function Guard({ role, children }: { role: Role; children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== role) return <Navigate to={homeFor(user.role)} replace />;
+  return <>{children}</>;
+}
+
+export default function App() {
+  const { user, loading } = useAuth();
+  // كلمة مرور مبدئية = لا وصول لأي شاشة قبل تغييرها
+  if (!loading && user?.mustChangePassword) return <ChangePassword />;
+  return (
+    <Routes>
+      <Route path="/" element={<Landing />} />
+      <Route path="/login" element={!loading && user ? <Navigate to={homeFor(user.role)} replace /> : <Login />} />
+
+      <Route path="/admin" element={<Guard role="admin"><AdminDashboard /></Guard>} />
+      <Route path="/admin/students" element={<Guard role="admin"><AdminStudents /></Guard>} />
+      <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
+      <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
+      <Route path="/admin/content" element={<Guard role="admin"><ContentPage /></Guard>} />
+      <Route path="/admin/files" element={<Guard role="admin"><FilesPage /></Guard>} />
+      <Route path="/admin/timetable" element={<Guard role="admin"><TimetablePage /></Guard>} />
+      <Route path="/admin/export" element={<Guard role="admin"><ExportPage /></Guard>} />
+      <Route path="/admin/audit" element={<Guard role="admin"><AdminAudit /></Guard>} />
+      <Route path="/admin/settings" element={<Guard role="admin"><AdminSettings /></Guard>} />
+
+      <Route path="/teacher" element={<Guard role="teacher"><TeacherDashboard /></Guard>} />
+      <Route path="/teacher/content" element={<Guard role="teacher"><ContentPage /></Guard>} />
+      <Route path="/teacher/files" element={<Guard role="teacher"><FilesPage /></Guard>} />
+      <Route path="/teacher/timetable" element={<Guard role="teacher"><TimetablePage /></Guard>} />
+      <Route path="/teacher/export" element={<Guard role="teacher"><ExportPage /></Guard>} />
+      <Route path="/student" element={<Guard role="student"><StudentDashboard /></Guard>} />
+      <Route path="/guardian" element={<Guard role="guardian"><GuardianDashboard /></Guard>} />
+
+      <Route path="/messages" element={<Guard role={user?.role ?? 'student'}><MessagesPage /></Guard>} />
+
+      <Route path="*" element={<NotFound />} />
+    </Routes>
+  );
+}

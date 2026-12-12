@@ -1,0 +1,11 @@
+{
+  "name": "مدرسة قمبش الثانوية المشتركة",
+  "short_name": "مدرسة قمبش",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F7F3",
+  "theme_color": "#0E4A38",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

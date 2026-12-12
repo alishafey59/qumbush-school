@@ -1,0 +1,44 @@
+{
+  "name": "qumbush-school",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "description": "نظام إدارة مدرسة قمبش الثانوية المشتركة",
+  "scripts": {
+    "dev": "tsx watch server/src/index.ts",
+    "start": "tsx server/src/index.ts",
+    "build": "vite build",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "create-admin": "tsx scripts/create-admin.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "PGLITE_DIR=./data/test-pgdata STORAGE_DIR=./data/test-uploads tsx tests/proof.ts",
+    "pretest": "PGLITE_DIR=./data/test-pgdata STORAGE_DIR=./data/test-uploads tsx scripts/seed.ts --reset"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.10",
+    "express": "^4.22.3",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^6.30.6",
+    "tailwindcss": "^3.4.19",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  }
+}
