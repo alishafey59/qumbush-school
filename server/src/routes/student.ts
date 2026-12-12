@@ -7,6 +7,7 @@ import { forbidden, ok, wrap } from '../http.js';
 import { requireRole } from '../auth.js';
 import { getStudentContext } from '../permissions.js';
 import { termResults } from '../results.js';
+import { clientIp } from '../client-ip.js';
 
 export function studentRoutes(db: Db): Router {
   const r = Router();
@@ -72,7 +73,7 @@ export function studentRoutes(db: Db): Router {
     if (phone && phone.replace(/\D/g, '').length < 8) throw badRequest('رقم التليفون غير مكتمل');
     const c = await ctx(req);
     await db.query('select set_my_guardian_phone($1)', [phone]);
-    await logAudit(db, { actorId: user.id, actorRole: 'student', action: 'student.guardian_phone_updated', entityType: 'student', entityId: c.student_id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'student', action: 'student.guardian_phone_updated', entityType: 'student', entityId: c.student_id, ip: clientIp(req) });
     ok(res, { phone });
   }));
 

@@ -4,6 +4,7 @@ import { forbidden, ok, wrap } from '../http.js';
 import { requireRole } from '../auth.js';
 import { teacherCanAccessClass } from '../permissions.js';
 import { logAudit } from '../audit.js';
+import { clientIp } from '../client-ip.js';
 
 /** CSV يفتح في Excel بالعربي: BOM + تهريب صحيح للحقول. */
 function toCsv(rows: Record<string, any>[], headers: [string, string][]): string {
@@ -54,7 +55,7 @@ export function exportRoutes(db: Db): Router {
         order by c.name, p.full_name, e.title`,
       [classId, user.role === 'teacher' ? user.teacherId : null]
     );
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'export.grades', entityType: 'class', entityId: classId || null, ip: (req as any).ip, details: { rows: rows.rows.length } });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'export.grades', entityType: 'class', entityId: classId || null, ip: clientIp(req), details: { rows: rows.rows.length } });
     sendCsv(res, 'grades.csv', toCsv(rows.rows, [
       ['student', 'الطالب'], ['code', 'الكود'], ['class', 'الفصل'], ['subject', 'المادة'],
       ['exam', 'الامتحان'], ['max_score', 'الدرجة النهائية'], ['score', 'الدرجة'], ['status', 'الحالة'], ['published_at', 'تاريخ النشر']
@@ -86,7 +87,7 @@ export function exportRoutes(db: Db): Router {
         order by a.attendance_date desc, c.name, p.full_name`,
       [classId, from, to, user.role === 'teacher' ? user.teacherId : null]
     );
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'export.attendance', entityType: 'class', entityId: classId || null, ip: (req as any).ip, details: { rows: rows.rows.length } });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'export.attendance', entityType: 'class', entityId: classId || null, ip: clientIp(req), details: { rows: rows.rows.length } });
     sendCsv(res, 'attendance.csv', toCsv(rows.rows, [
       ['date', 'التاريخ'], ['session', 'الحصة'], ['class', 'الفصل'], ['subject', 'المادة'],
       ['student', 'الطالب'], ['code', 'الكود'], ['status', 'الحالة']
@@ -106,7 +107,7 @@ export function exportRoutes(db: Db): Router {
          left join classes c on c.id = e.class_id
         order by c.name, p.full_name`
     );
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'export.students', entityType: 'students', ip: (req as any).ip, details: { rows: rows.rows.length } });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'export.students', entityType: 'students', ip: clientIp(req), details: { rows: rows.rows.length } });
     sendCsv(res, 'students.csv', toCsv(rows.rows, [
       ['name', 'الاسم'], ['code', 'الكود'], ['class', 'الفصل'], ['grade', 'الصف'], ['status', 'الحالة'], ['absences', 'أيام الغياب']
     ]));

@@ -9,6 +9,7 @@ import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireAuth, requireRole } from '../auth.js';
 import { teacherCanAccessClass, teacherCanAccessClassSubject } from '../permissions.js';
 import { logAudit } from '../audit.js';
+import { clientIp } from '../client-ip.js';
 
 /** يحوّل خطأ قيد فريد إلى رسالة عربية مفهومة بدل 500. */
 function conflictMessage(e: any): string | null {
@@ -81,7 +82,7 @@ export function contentRoutes(db: Db): Router {
        values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
       [d.title, d.description ?? null, d.subjectId, d.classId, user.teacherId ?? null, d.dueAt ?? null, d.status, user.id]
     ).catch(asConflict);
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.created', entityType: 'assignment', entityId: ins.rows[0].id, ip: (req as any).ip, details: { title: d.title } });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.created', entityType: 'assignment', entityId: ins.rows[0].id, ip: clientIp(req), details: { title: d.title } });
     ok(res, { id: ins.rows[0].id }, 201);
   }));
 
@@ -107,7 +108,7 @@ export function contentRoutes(db: Db): Router {
     }
     if (!sets.length) throw badRequest('لا يوجد تغيير');
     await db.query(`update assignments set ${sets.join(', ')} where id = $1`, params);
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.updated', entityType: 'assignment', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.updated', entityType: 'assignment', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { updated: true });
   }));
 
@@ -119,7 +120,7 @@ export function contentRoutes(db: Db): Router {
       throw forbidden('هذا الواجب ليس ضمن إسنادك');
     }
     await db.query(`delete from assignments where id = $1`, [req.params.id]);
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.deleted', entityType: 'assignment', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'assignment.deleted', entityType: 'assignment', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { deleted: true });
   }));
 
@@ -170,7 +171,7 @@ export function contentRoutes(db: Db): Router {
        values ($1,$2,$3,$4,$5,$6, coalesce($7::timestamptz, now()), $8, $9, $10) returning id`,
       [d.title, d.body, d.audience, d.classId ?? null, d.subjectId ?? null, d.targetRole ?? null, d.publishAt ?? null, d.expiresAt ?? null, d.isPinned ?? false, user.id]
     ).catch(asConflict);
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'announcement.created', entityType: 'announcement', entityId: ins.rows[0].id, ip: (req as any).ip, details: { title: d.title, audience: d.audience } });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'announcement.created', entityType: 'announcement', entityId: ins.rows[0].id, ip: clientIp(req), details: { title: d.title, audience: d.audience } });
     ok(res, { id: ins.rows[0].id }, 201);
   }));
 
@@ -182,7 +183,7 @@ export function contentRoutes(db: Db): Router {
       if (cur.rows[0].created_by !== user.id) throw forbidden('هذا الإعلان ليس من نشرك');
     }
     await db.query(`delete from announcements where id = $1`, [req.params.id]);
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'announcement.deleted', entityType: 'announcement', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'announcement.deleted', entityType: 'announcement', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { deleted: true });
   }));
 
@@ -198,7 +199,7 @@ export function contentRoutes(db: Db): Router {
     if (abs.startsWith(path.resolve(config.storageDir)) && fs.existsSync(abs)) {
       try { fs.unlinkSync(abs); } catch { /* الصف محذوف على أي حال */ }
     }
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'file.deleted', entityType: 'file', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'file.deleted', entityType: 'file', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { deleted: true });
   }));
 
@@ -267,7 +268,7 @@ export function contentRoutes(db: Db): Router {
        values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
       [d.classId, d.subjectId, d.teacherId ?? null, term.id, d.dayOfWeek, d.periodNo, d.startsAt, d.endsAt]
     ).catch(asConflict);
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'timetable.created', entityType: 'timetable', entityId: ins.rows[0].id, ip: (req as any).ip, details: { day: d.dayOfWeek, period: d.periodNo } });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'timetable.created', entityType: 'timetable', entityId: ins.rows[0].id, ip: clientIp(req), details: { day: d.dayOfWeek, period: d.periodNo } });
     ok(res, { id: ins.rows[0].id }, 201);
   }));
 
@@ -275,7 +276,7 @@ export function contentRoutes(db: Db): Router {
     const user = requireRole(req, 'admin');
     const del = await db.query(`delete from timetable_slots where id = $1 returning id`, [req.params.id]);
     if (!del.rows[0]) throw notFound('الحصة غير موجودة');
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'timetable.deleted', entityType: 'timetable', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'timetable.deleted', entityType: 'timetable', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { deleted: true });
   }));
 

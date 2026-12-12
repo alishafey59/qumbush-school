@@ -16,6 +16,7 @@ import { config } from '../server/src/config.js';
 import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import { notify } from '../server/src/notify.js';
+import { clientIp, isTrustedProxy } from '../server/src/client-ip.js';
 import type { AddressInfo } from 'node:net';
 
 let pass = 0, fail = 0;
@@ -835,10 +836,12 @@ check('المدير يرى الدفتر اليومي', dAdmin.status === 200 && 
 check('الطالب ممنوع من دفتر الفصل = 403', (await studentA2('GET', `/teacher/daily?classId=${ownClass.id}`)).status === 403);
 
 // ---------- 30) رقم ولي الأمر إجباري + طابور رسائل أولياء الأمور ----------
+// القرار النهائي: الرقم اختياري عند الإنشاء، مطلوب عند إصدار الكود.
 const noPhoneRes = await admin('POST', '/admin/students', { fullName: 'طالب بلا رقم', classId: ownClass.id });
-check('إنشاء طالب بلا رقم ولي أمر مرفوض = 400',
-  noPhoneRes.status === 400 && noPhoneRes.body?.error?.code === 'guardian_phone_required',
-  JSON.stringify(noPhoneRes.body?.error ?? {}));
+check('إنشاء طالب بلا رقم ولي أمر مسموح (الرقم اختياري عند الإنشاء)',
+  noPhoneRes.status === 201, JSON.stringify(noPhoneRes.body?.error ?? {}));
+const noPhoneStored = (await q(`select guardian_phone from students where id=$1`, [noPhoneRes.body?.data?.studentId])).rows[0];
+check('وخانة الرقم بتفضل فاضية فعلًا (مش رقم وهمي)', noPhoneStored?.guardian_phone === null, JSON.stringify(noPhoneStored ?? {}));
 const badPhone = await admin('POST', '/admin/students', { fullName: 'طالب برقم غلط', classId: ownClass.id, guardianPhone: '12345' });
 check('رقم ولي أمر غير صحيح مرفوض برسالة توضح الصيغة',
   badPhone.status === 400 && badPhone.body?.error?.code === 'invalid_guardian_phone' &&
@@ -848,6 +851,19 @@ const goodPhone = await admin('POST', '/admin/students', { fullName: 'طالب �
 check('رقم صحيح يُقبل ويُنشأ الطالب', goodPhone.status === 201, JSON.stringify(goodPhone.body?.error ?? ''));
 const storedPhone = (await q(`select guardian_phone from students where id=$1`, [goodPhone.body.data.studentId])).rows[0]?.guardian_phone;
 check('الرقم محفوظ في ملف الطالب', storedPhone === '01234567890', String(storedPhone));
+
+// إصدار الكود: الرقم مطلوب أو تجاوز صريح بتسليم باليد
+const reissueNoPhone = await admin('POST', `/admin/students/${noPhoneRes.body.data.studentId}/reissue-code`, {});
+check('إصدار كود لطالب بلا رقم مرفوض = 400 guardian_phone_required',
+  reissueNoPhone.status === 400 && reissueNoPhone.body?.error?.code === 'guardian_phone_required',
+  JSON.stringify(reissueNoPhone.body?.error ?? {}));
+const handOut = await admin('POST', `/admin/students/${noPhoneRes.body.data.studentId}/reissue-code`, { handDelivery: true });
+check('«تسليم باليد» يُصدر الكود ويرجّع طريقة التسليم', handOut.status === 200 && handOut.body?.data?.delivery === 'hand',
+  JSON.stringify(handOut.body?.error ?? {}));
+const handAudit = Number((await q(
+  `select count(*)::int as n from audit_logs where action='student.code_hand_delivered' and entity_id=$1`,
+  [noPhoneRes.body.data.studentId])).rows[0].n);
+check('الإقرار مسجّل في سجل العمليات بمين وامتى (control > 0)', handAudit > 0, String(handAudit));
 
 // الغياب ٣ أيام → صف في طابور الرسائل
 const absentStudent = goodPhone.body.data.studentId;
@@ -1042,6 +1058,20 @@ const fakePdf = await admin('POST', '/files', {
   filename: 'fake.pdf', mimeType: 'application/pdf', dataBase64: Buffer.from('not a pdf').toString('base64')
 });
 check('PDF بمحتوى غلط مرفوض = 400', fakePdf.status === 400 && fakePdf.body?.error?.code === 'bad_magic');
+
+// ---------- 43) حقن معادلات CSV: الفاصلة العليا بتتحط فعلًا ----------
+const formulaStudent = await admin('POST', '/admin/students', { fullName: '=SUM(A1:A9)', classId: ownTa.class_id });
+check('شاهد: طالب باسم يبدأ بـ= اتإنشأ', formulaStudent.status === 201, JSON.stringify(formulaStudent.body?.error ?? {}));
+const injCsvRes = await fetch(`${BASE}/export/students.csv`, { headers: { cookie: admin.cookie() } });
+const injCsvBytes = Buffer.from(await injCsvRes.arrayBuffer());
+const injCsvText = injCsvBytes.toString('utf8');
+check('CSV بيبدأ بـBOM (يفتح بالعربي في Excel)',
+  injCsvBytes[0] === 0xef && injCsvBytes[1] === 0xbb && injCsvBytes[2] === 0xbf,
+  injCsvBytes.subarray(0, 3).toString('hex'));
+check('الخلية اللي تبدأ بـ= اتحط قبلها فاصلة عليا',
+  injCsvText.includes("'=SUM(A1:A9)"),
+  injCsvText.split('\n').find((l: string) => l.includes('SUM')) ?? 'مش موجود');
+check('والاسم العادي مش متأثر', injCsvText.includes('أحمد') || injCsvText.includes('مريم'), '');
 
 // ---------- 41) معرّف مش UUID → 404 مش 500 ----------
 const badId1 = await admin('POST', '/admin/students/undefined/reissue-code');
@@ -1268,6 +1298,52 @@ check('الرد فيه Retry-After بالثواني', Number(throttledRes.header
 check('حتى كلمة السر الصحيحة بتترفض أثناء القفل = 429', throttledRes.status === 429, String(throttledRes.status));
 const ipRow = (await q(`select count from throttle_counters where key like 'login:ip:%'`)).rows[0];
 check('العدّاد متسجّل في قاعدة البيانات (control > 0)', Number(ipRow?.count ?? 0) > 0, JSON.stringify(ipRow ?? {}));
+// محاولة التحايل: تغيير x-forwarded-for في كل طلب. العنوان الحقيقي هو اللي
+// الخادم شايفه (أو cf-connecting-ip)، فالتغيير في الهيدر ما بيفكش القفل.
+const spoofStatuses: number[] = [];
+for (let i = 0; i < 3; i++) {
+  const r = await fetch(`${BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': `10.0.0.${i + 1}`, 'x-real-ip': `10.1.0.${i + 1}` },
+    body: JSON.stringify({ mode: 'staff', identifier: 'admin', secret: 'Whatever123' })
+  });
+  spoofStatuses.push(r.status);
+}
+check('تزوير x-forwarded-for ما بيفكش القفل (٣ محاولات كلها 429)',
+  spoofStatuses.every((st) => st === 429), spoofStatuses.join(','));
+
+// cf-connecting-ip من اتصال مش تابع لـCloudflare لازم يتجاهَل: الطلب جاي من
+// 127.0.0.1 (مش نطاق Cloudflare)، فالعنوان المستخدم هو عنوان الاتصال نفسه.
+await fetch(`${BASE}/auth/login`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.77' },
+  body: JSON.stringify({ mode: 'staff', identifier: 'someone-else', secret: 'WrongPass123' })
+});
+const cfKey = (await q(`select count(*)::int as n from throttle_counters where key = 'login:ip:203.0.113.77'`)).rows[0].n;
+const loopKey = (await q(`select count(*)::int as n from throttle_counters where key in ('login:ip:127.0.0.1','login:ip:::1')`)).rows[0].n;
+check('cf-connecting-ip من peer غير موثوق ما بيعملش عدّاد باسمه (مش تزوير)',
+  Number(cfKey) === 0, String(cfKey));
+check('والعدّاد اتحسب على عنوان الاتصال الحقيقي (control > 0)', Number(loopKey) > 0, String(loopKey));
+
+// ---------- 44) عنوان العميل: CF-Connecting-IP تُصدَّق من Cloudflare بس ----------
+const fakeReq = (peer: string, headers: Record<string, string> = {}) => ({ socket: { remoteAddress: peer }, headers });
+check('شاهد: عنوان Cloudflare معروف', isTrustedProxy('172.64.0.5') === true);
+check('وشاهد: عنوان عادي مش proxy', isTrustedProxy('41.33.10.7') === false);
+check('من peer عادي: هيدر cf-connecting-ip بيتجاهَل (مش تزوير)',
+  clientIp(fakeReq('41.33.10.7', { 'cf-connecting-ip': '1.2.3.4' })) === '41.33.10.7',
+  String(clientIp(fakeReq('41.33.10.7', { 'cf-connecting-ip': '1.2.3.4' }))));
+check('من peer داخل Cloudflare: الهيدر هو العنوان',
+  clientIp(fakeReq('172.64.0.5', { 'cf-connecting-ip': '203.0.113.9' })) === '203.0.113.9',
+  String(clientIp(fakeReq('172.64.0.5', { 'cf-connecting-ip': '203.0.113.9' }))));
+check('x-forwarded-for مش داخل في الحساب إطلاقًا',
+  clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' })) === '172.64.0.5',
+  String(clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' }))));
+check('IPv4-داخل-IPv6 بيتفكّك',
+  clientIp(fakeReq('::ffff:41.33.10.7')) === '41.33.10.7', String(clientIp(fakeReq('::ffff:41.33.10.7'))));
+check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
+  clientIp(fakeReq('2606:4700:10::1', { 'cf-connecting-ip': '203.0.113.10' })) === '203.0.113.10');
+check('ونفس الحاجة مع TRUST_PROXY=1: XFF لسه مش مؤثر',
+  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); delete process.env.TRUST_PROXY; return v; })() === '41.33.10.7');
 
 server.close();
 await db.close();

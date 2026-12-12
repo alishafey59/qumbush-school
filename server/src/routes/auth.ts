@@ -9,6 +9,7 @@ import {
 } from '../auth.js';
 import { logAudit } from '../audit.js';
 import { getStudentContext, guardianChildren, teacherAssignments } from '../permissions.js';
+import { clientIp } from '../client-ip.js';
 
 const loginSchema = z.object({
   mode: z.enum(['staff', 'student']),
@@ -51,7 +52,7 @@ export function authRoutes(db: Db): Router {
       const parsed = loginSchema.safeParse(req.body);
       if (!parsed.success) throw badRequest('أدخل بيانات الدخول كاملة');
       const { mode, identifier, secret } = parsed.data;
-      const ip = (req as any).ip ?? null;
+      const ip = clientIp(req) ?? null;
       const key = `${mode}:${identifier.toLowerCase()}`;
 
       // حد المحاولات من نفس العنوان — قبل أي تحقق، فالتخمين ما بيوصلش للقاعدة أصلًا.
@@ -157,7 +158,7 @@ export function authRoutes(db: Db): Router {
       const token = (req as any).cookies?.[COOKIE_NAME];
       if (token) await revokeSession(db, token);
       const user = (req as any).user;
-      if (user) await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'auth.logout', ip: (req as any).ip });
+      if (user) await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'auth.logout', ip: clientIp(req) });
       clearSessionCookie(res);
       ok(res, { loggedOut: true });
     })

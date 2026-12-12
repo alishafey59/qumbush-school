@@ -8,6 +8,7 @@ import { teacherAssignments, teacherCanAccessClass, teacherCanAccessClassSubject
 import { notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 import { nowInCairo, todayInCairo } from '../time.js';
 import { dailyRoster, saveDaily } from '../daily.js';
+import { clientIp } from '../client-ip.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -212,7 +213,7 @@ export function teacherRoutes(db: Db): Router {
     await logAudit(db, {
       actorId: user.id, actorRole: 'teacher',
       action: body.data.action === 'submit' ? 'grade.submitted' : 'grade.draft_saved',
-      entityType: 'exam', entityId: exam.id, ip: (req as any).ip,
+      entityType: 'exam', entityId: exam.id, ip: clientIp(req),
       details: { count: body.data.grades.length }
     });
     if (body.data.action === 'submit') {
@@ -321,7 +322,7 @@ export function teacherRoutes(db: Db): Router {
       [grade.id, user.id, body.data.reason, body.data.proposedScore]);
     await logAudit(db, {
       actorId: user.id, actorRole: 'teacher', action: 'grade.change_requested', entityType: 'grade', entityId: grade.id,
-      details: { from: grade.score, to: body.data.proposedScore }, ip: (req as any).ip
+      details: { from: grade.score, to: body.data.proposedScore }, ip: clientIp(req)
     });
     ok(res, { request: ins.rows[0] }, 201);
   }));
@@ -395,7 +396,7 @@ export function teacherRoutes(db: Db): Router {
     const absent = entries.filter((e) => e.status === 'absent').map((e) => e.studentId);
     await logAudit(db, {
       actorId: user.id, actorRole: 'teacher', action: 'attendance.saved', entityType: 'class', entityId: classId,
-      ip: (req as any).ip, details: { date, sessionNo, count: entries.length, absent: absent.length, newlyAbsent: newlyAbsent.length }
+      ip: clientIp(req), details: { date, sessionNo, count: entries.length, absent: absent.length, newlyAbsent: newlyAbsent.length }
     });
     const subject = await db.query(`select s.name, c.name as class_name from subjects s, classes c where s.id=$1 and c.id=$2`, [subjectId, classId]);
     const subjectName = subject.rows[0]?.name ?? '';
@@ -454,7 +455,7 @@ export function teacherRoutes(db: Db): Router {
     const result = await saveDaily(db, body.data.classId, date, body.data.entries, user.id);
     await logAudit(db, {
       actorId: user.id, actorRole: 'teacher', action: 'daily_attendance.saved', entityType: 'class',
-      entityId: body.data.classId, ip: (req as any).ip,
+      entityId: body.data.classId, ip: clientIp(req),
       details: { date, count: result.saved, absent: result.absent }
     });
     ok(res, { saved: result.saved, absent: result.absent, newlyAbsent: result.newlyAbsent.length, date });

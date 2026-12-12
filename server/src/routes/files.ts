@@ -10,6 +10,7 @@ import { badRequest, forbidden, notFound, ok, wrap } from '../http.js';
 import { requireAuth, requireRole } from '../auth.js';
 import { canViewFile, getStudentContext, guardianChildren } from '../permissions.js';
 import { logAudit } from '../audit.js';
+import { clientIp } from '../client-ip.js';
 
 const ALLOWED_MIME = [
   'application/pdf',
@@ -72,7 +73,7 @@ export function fileRoutes(db: Db): Router {
     }))) throw forbidden('لا تملك صلاحية تحميل هذا الملف');
     const abs = path.resolve(config.storageDir, file.storage_path);
     if (!abs.startsWith(path.resolve(config.storageDir)) || !fs.existsSync(abs)) throw notFound('الملف غير متاح على الخادم');
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'file.downloaded', entityType: 'file', entityId: file.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'file.downloaded', entityType: 'file', entityId: file.id, ip: clientIp(req) });
     res.setHeader('Content-Type', file.mime_type);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.original_name)}`);
@@ -123,7 +124,7 @@ export function fileRoutes(db: Db): Router {
     );
     await logAudit(db, {
       actorId: user.id, actorRole: user.role, action: 'file.uploaded', entityType: 'file',
-      entityId: ins.rows[0].id, ip: (req as any).ip, details: { title: d.title, bytes: buf.length, mime: d.mimeType }
+      entityId: ins.rows[0].id, ip: clientIp(req), details: { title: d.title, bytes: buf.length, mime: d.mimeType }
     });
     ok(res, { id: ins.rows[0].id }, 201);
   }));

@@ -13,6 +13,7 @@ import { todayInCairo } from '../time.js';
 import { buildBackup, restoreBackup, RESTORE_CONFIRM_WORD } from '../backup.js';
 import { getSettings, setSetting, DEFAULT_SETTINGS } from '../settings.js';
 import { notify, notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
+import { clientIp } from '../client-ip.js';
 
 const num = (v: any) => (v == null ? 0 : Number(v));
 
@@ -169,7 +170,7 @@ export function adminRoutes(db: Db): Router {
     if (!row) throw notFound('الطالب غير موجود');
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'student.code_revealed',
-      entityType: 'student', entityId: row.id, ip: (req as any).ip
+      entityType: 'student', entityId: row.id, ip: clientIp(req)
     });
     ok(res, { code: row.student_code });
   }));
@@ -219,10 +220,11 @@ export function adminRoutes(db: Db): Router {
     }).safeParse(req.body);
     if (!body.success) throw badRequest('بيانات الطالب غير مكتملة: الاسم (3 أحرف على الأقل) والفصل مطلوبان');
     const { fullName, classId, birthDate, phone } = body.data;
-    // رقم ولي الأمر إجباري: من غيره إشعار الغياب والنتيجة مايوصلش
+    // رقم ولي الأمر اختياري عند الإنشاء (قرار المستخدم): الفورم اللي بيفرضه
+    // بيخلي الأمين يكتب رقمًا غلط عشان يعدّي، والغلط أسوأ من الفاضي.
+    // الرقم مطلوب عند **إصدار الكود** — أو تجاوز صريح بتسليم باليد.
     const guardianPhone = normalizePhone(body.data.guardianPhone ?? '');
-    if (!guardianPhone) throw badRequest('رقم ولي الأمر مطلوب لإنشاء كود الطالب', 'guardian_phone_required');
-    if (!EGYPT_MOBILE.test(guardianPhone)) {
+    if (guardianPhone && !EGYPT_MOBILE.test(guardianPhone)) {
       throw badRequest(`رقم ولي الأمر غير صحيح: «${body.data.guardianPhone}». المطلوب 11 رقمًا يبدأ بـ010 أو 011 أو 012 أو 015`, 'invalid_guardian_phone');
     }
 
@@ -254,7 +256,7 @@ export function adminRoutes(db: Db): Router {
 
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'student.created', entityType: 'student',
-      entityId: created.studentId, ip: (req as any).ip, details: { fullName, classId }
+      entityId: created.studentId, ip: clientIp(req), details: { fullName, classId }
     });
     ok(res, { studentId: created.studentId, credentials: { code, pin }, note: 'الرقم السري يظهر مرة واحدة فقط. سلّمه للطالب أو ولي أمره.' }, 201);
   }));
@@ -278,8 +280,8 @@ export function adminRoutes(db: Db): Router {
       const guardianPhone = normalizePhone(parts[1] ?? '');
       if (i === 0 && /^(الاسم|اسم|name)/i.test(name)) continue; // رأس أعمدة من إكسل
       if (name.length < 3) { skipped.push({ line, reason: 'اسم أقل من ٣ أحرف' }); continue; }
-      if (!guardianPhone) { skipped.push({ line, reason: 'رقم ولي الأمر مطلوب في العمود الثاني' }); continue; }
-      if (!EGYPT_MOBILE.test(guardianPhone)) { skipped.push({ line, reason: 'رقم ولي الأمر غير صحيح (11 رقمًا يبدأ بـ01)' }); continue; }
+      // الرقم اختياري في الاستيراد كمان؛ الغلط بس هو اللي بيوقف السطر
+      if (guardianPhone && !EGYPT_MOBILE.test(guardianPhone)) { skipped.push({ line, reason: 'رقم ولي الأمر غير صحيح (11 رقمًا يبدأ بـ01)' }); continue; }
       if (created.length >= 200) { skipped.push({ line, reason: 'الحد ٢٠٠ طالب في المرة' }); continue; }
       const dup = await db.query(
         `select 1 from students s join profiles p on p.id = s.profile_id
@@ -293,7 +295,7 @@ export function adminRoutes(db: Db): Router {
     }
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'students.imported', entityType: 'class',
-      entityId: body.data.classId, ip: (req as any).ip,
+      entityId: body.data.classId, ip: clientIp(req),
       details: { created: created.length, skipped: skipped.length }
     });
     ok(res, {
@@ -305,8 +307,14 @@ export function adminRoutes(db: Db): Router {
   r.post('/students/:id/reissue-code', wrap(async (req, res) => {
     const user = requireRole(req, 'admin');
     const studentId = req.params.id;
-    const s = await db.query('select id from students where id = $1', [studentId]);
+    const handDelivery = Boolean((req.body ?? {}).handDelivery);
+    const s = await db.query('select id, guardian_phone from students where id = $1', [studentId]);
     if (!s.rows[0]) throw notFound('الطالب غير موجود');
+    // الرقم شرط لإصدار الكود لأنه اللي بيفتح مسار الاستعادة،
+    // إلا لو المدير أقرّ صريحًا إنه هيسلّم الكود باليد — والإقرار بيتسجّل.
+    if (!s.rows[0].guardian_phone && !handDelivery) {
+      throw badRequest('أضف رقم ولي الأمر أولًا، أو اختر «تسليم الكود باليد»', 'guardian_phone_required');
+    }
     const code = await uniqueStudentCode(db);
     const pin = randomPin();
     await db.tx(async (tx) => {
@@ -318,9 +326,23 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'student.code_reissued', entityType: 'student',
-      entityId: studentId, ip: (req as any).ip
+      entityId: studentId, ip: clientIp(req),
+      // إقرار التسليم: مين، وامتى (وقت السجل)، وبأي طريقة — بتحمي المدرسة في الخلاف
+      details: { delivery: handDelivery ? 'hand' : 'guardian_phone', guardianPhone: s.rows[0].guardian_phone ?? null }
     });
-    ok(res, { credentials: { code, pin }, note: 'الكود القديم أُلغي ولا يعمل بعد الآن.' });
+    if (handDelivery) {
+      await logAudit(db, {
+        actorId: user.id, actorRole: 'admin', action: 'student.code_hand_delivered', entityType: 'student',
+        entityId: studentId, ip: clientIp(req), details: { method: 'hand', at: new Date().toISOString() }
+      });
+    }
+    ok(res, {
+      credentials: { code, pin },
+      delivery: handDelivery ? 'hand' : 'guardian_phone',
+      note: handDelivery
+        ? 'الكود القديم أُلغي. سلّم الكود الجديد باليد — الإقرار مسجّل باسمك.'
+        : 'الكود القديم أُلغي ولا يعمل بعد الآن.'
+    });
   }));
 
   r.patch('/users/:id/status', wrap(async (req, res) => {
@@ -340,7 +362,7 @@ export function adminRoutes(db: Db): Router {
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin',
       action: body.data.isActive ? 'user.enabled' : 'user.disabled',
-      entityType: 'profile', entityId: req.params.id, ip: (req as any).ip,
+      entityType: 'profile', entityId: req.params.id, ip: clientIp(req),
       details: { fullName: target.rows[0].full_name, role: target.rows[0].role }
     });
     ok(res, { isActive: body.data.isActive });
@@ -395,7 +417,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'teacher.created', entityType: 'teacher',
-      entityId: created.teacherId, ip: (req as any).ip, details: { fullName: body.data.fullName }
+      entityId: created.teacherId, ip: clientIp(req), details: { fullName: body.data.fullName }
     });
     ok(res, created, 201);
   }));
@@ -433,7 +455,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'guardian.created', entityType: 'guardian',
-      entityId: created.guardianId, ip: (req as any).ip, details: { fullName: body.data.fullName, children: body.data.studentIds.length }
+      entityId: created.guardianId, ip: clientIp(req), details: { fullName: body.data.fullName, children: body.data.studentIds.length }
     });
     ok(res, created, 201);
   }));
@@ -555,7 +577,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'components.saved', entityType: 'subject',
-      entityId: body.data.subjectId, ip: (req as any).ip, details: { count: body.data.components.length, sum }
+      entityId: body.data.subjectId, ip: clientIp(req), details: { count: body.data.components.length, sum }
     });
     ok(res, { saved: body.data.components.length, total: Math.round(sum * 100) / 100 });
   }));
@@ -581,7 +603,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'components.defaults_applied', entityType: 'term',
-      entityId: term.rows[0].id, ip: (req as any).ip, details: { subjects: subjects.rows.length }
+      entityId: term.rows[0].id, ip: clientIp(req), details: { subjects: subjects.rows.length }
     });
     ok(res, { subjects: subjects.rows.length });
   }));
@@ -600,7 +622,7 @@ export function adminRoutes(db: Db): Router {
     await db.query(`update exams set component_id=$2 where id=$1`, [req.params.id, body.data.componentId]);
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'exam.component_set', entityType: 'exam',
-      entityId: req.params.id, ip: (req as any).ip, details: { componentId: body.data.componentId }
+      entityId: req.params.id, ip: clientIp(req), details: { componentId: body.data.componentId }
     });
     ok(res, { updated: true });
   }));
@@ -621,7 +643,7 @@ export function adminRoutes(db: Db): Router {
     if (!upd.rows[0]) throw notFound('الرسالة غير موجودة أو أُرسلت بالفعل');
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'guardian_message.sent', entityType: 'student',
-      entityId: upd.rows[0].student_id, ip: (req as any).ip, details: { kind: upd.rows[0].kind }
+      entityId: upd.rows[0].student_id, ip: clientIp(req), details: { kind: upd.rows[0].kind }
     });
     ok(res, { sent: true });
   }));
@@ -638,7 +660,7 @@ export function adminRoutes(db: Db): Router {
     }
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'guardian_messages.scanned', entityType: 'school',
-      ip: (req as any).ip, details: { created, threshold }
+      ip: clientIp(req), details: { created, threshold }
     });
     ok(res, { created, threshold });
   }));
@@ -651,7 +673,7 @@ export function adminRoutes(db: Db): Router {
     const created = await queueTermResults(db, body.data.classId, body.data.termId ?? null);
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'guardian_messages.results_prepared', entityType: 'class',
-      entityId: body.data.classId, ip: (req as any).ip, details: { created }
+      entityId: body.data.classId, ip: clientIp(req), details: { created }
     });
     ok(res, { created });
   }));
@@ -680,7 +702,7 @@ export function adminRoutes(db: Db): Router {
     const result = await saveDaily(db, body.data.classId, date, body.data.entries, user.id);
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'daily_attendance.saved', entityType: 'class',
-      entityId: body.data.classId, ip: (req as any).ip,
+      entityId: body.data.classId, ip: clientIp(req),
       details: { date, count: result.saved, absent: result.absent }
     });
     ok(res, { saved: result.saved, absent: result.absent, newlyAbsent: result.newlyAbsent.length, date });
@@ -815,7 +837,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'exam.created', entityType: 'exam',
-      entityId: created.examId, ip: (req as any).ip, details: { title: d.title, classId: d.classId, subjectId: d.subjectId }
+      entityId: created.examId, ip: clientIp(req), details: { title: d.title, classId: d.classId, subjectId: d.subjectId }
     });
     ok(res, created, 201);
   }));
@@ -855,7 +877,7 @@ export function adminRoutes(db: Db): Router {
     );
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'assignment.created', entityType: 'teacher',
-      entityId: body.data.teacherId, ip: (req as any).ip, details: body.data
+      entityId: body.data.teacherId, ip: clientIp(req), details: body.data
     });
     ok(res, created.rows[0], 201);
   }));
@@ -866,7 +888,7 @@ export function adminRoutes(db: Db): Router {
     if (!del.rows[0]) throw notFound('الإسناد غير موجود');
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'assignment.deleted', entityType: 'teacher',
-      entityId: del.rows[0].teacher_id, ip: (req as any).ip, details: del.rows[0]
+      entityId: del.rows[0].teacher_id, ip: clientIp(req), details: del.rows[0]
     });
     ok(res, { deleted: true });
   }));
@@ -972,7 +994,7 @@ export function adminRoutes(db: Db): Router {
           where id = $1`, [row.id, user.id, body.data.note ?? null]);
       await logAudit(tx, {
         actorId: user.id, actorRole: 'admin', action: 'grade.change_approved', entityType: 'grade', entityId: row.grade_id,
-        details: { requestId: row.id, from: row.current_score, to: row.proposed_score }, ip: (req as any).ip
+        details: { requestId: row.id, from: row.current_score, to: row.proposed_score }, ip: clientIp(req)
       });
       return { from: row.current_score, to: row.proposed_score };
     });
@@ -989,7 +1011,7 @@ export function adminRoutes(db: Db): Router {
     if (!r2.rows[0]) throw badRequest('الطلب غير موجود أو تمت معالجته بالفعل', 'already_decided');
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'grade.change_rejected', entityType: 'grade_change_request',
-      entityId: req.params.id, details: { note: body.data.note ?? null }, ip: (req as any).ip
+      entityId: req.params.id, details: { note: body.data.note ?? null }, ip: clientIp(req)
     });
     ok(res, { status: 'rejected' });
   }));
@@ -1002,7 +1024,7 @@ export function adminRoutes(db: Db): Router {
       [req.params.gradeId, user.id]
     );
     if (!upd.rows[0]) throw badRequest('لا يمكن اعتماد هذه الدرجة في حالتها الحالية');
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'grade.approved', entityType: 'grade', entityId: req.params.gradeId, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'grade.approved', entityType: 'grade', entityId: req.params.gradeId, ip: clientIp(req) });
     ok(res, { approved: true });
   }));
 
@@ -1025,7 +1047,7 @@ export function adminRoutes(db: Db): Router {
         type: 'grade_returned', title: `أُعيدت درجات ${exam.rows[0].title} للتعديل`, body: body.data.note, link: '/teacher'
       });
     }
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'grade.returned', entityType: 'grade', entityId: req.params.gradeId, details: { note: body.data.note }, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'grade.returned', entityType: 'grade', entityId: req.params.gradeId, details: { note: body.data.note }, ip: clientIp(req) });
     ok(res, { returned: true });
   }));
 
@@ -1048,7 +1070,7 @@ export function adminRoutes(db: Db): Router {
     });
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'grade.published', entityType: 'exam',
-      entityId: req.params.examId, ip: (req as any).ip, details: { count: upd.rows.length, title: exam.rows[0].title }
+      entityId: req.params.examId, ip: clientIp(req), details: { count: upd.rows.length, title: exam.rows[0].title }
     });
     ok(res, { published: upd.rows.length });
   }));
@@ -1106,7 +1128,7 @@ export function adminRoutes(db: Db): Router {
     if (!row) throw notFound('الطلب غير موجود');
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'recovery.identifier_revealed',
-      entityType: 'recovery', entityId: row.id, ip: (req as any).ip,
+      entityType: 'recovery', entityId: row.id, ip: clientIp(req),
       details: { kind: row.identifier_kind }
     });
     ok(res, { value: row.identifier_value, kind: row.identifier_kind });
@@ -1148,7 +1170,7 @@ export function adminRoutes(db: Db): Router {
     );
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'recovery.approved', entityType: 'profile',
-      entityId: row.profile_id, ip: (req as any).ip,
+      entityId: row.profile_id, ip: clientIp(req),
       details: { requestId: row.id, kind: row.identifier_kind, role: target.role }
     });
     ok(res, { credentials, note: 'تظهر مرة واحدة فقط. سلّمها للمستخدم بعد التحقق من شخصه.' });
@@ -1163,7 +1185,7 @@ export function adminRoutes(db: Db): Router {
       [req.params.id, user.id, body.success ? (body.data.note ?? null) : null]
     );
     if (!upd.rows[0]) throw badRequest('لا يمكن رفض هذا الطلب في حالته الحالية');
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'recovery.rejected', entityType: 'recovery', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'recovery.rejected', entityType: 'recovery', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { rejected: true });
   }));
 
@@ -1175,7 +1197,7 @@ export function adminRoutes(db: Db): Router {
     if (phone && phone.replace(/\D/g, '').length < 8) throw badRequest('رقم التليفون غير مكتمل');
     const upd = await db.query(`update profiles set phone = $2 where id = $1 returning id`, [req.params.id, phone]);
     if (!upd.rows[0]) throw notFound('المستخدم غير موجود');
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'user.phone_updated', entityType: 'profile', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'user.phone_updated', entityType: 'profile', entityId: req.params.id, ip: clientIp(req) });
     ok(res, { phone });
   }));
 
@@ -1192,7 +1214,7 @@ export function adminRoutes(db: Db): Router {
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'backup.exported', entityType: 'backup',
       details: { tables: Object.keys(file.tables).length, rows, files: file.files.length },
-      ip: (req as any).ip
+      ip: clientIp(req)
     });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="qumbush-backup-${stamp}.json"`);
@@ -1220,7 +1242,7 @@ export function adminRoutes(db: Db): Router {
         rows: result.totalRows, files: result.files,
         from: String(body.backup?.exportedAt ?? ''), fromSchool: String(body.backup?.schoolName ?? '')
       },
-      ip: (req as any).ip
+      ip: clientIp(req)
     });
     ok(res, { ...result, safetyBackup: safety });
   }));
@@ -1244,7 +1266,7 @@ export function adminRoutes(db: Db): Router {
     const entries = Object.entries(schema.data).filter(([, v]) => v !== undefined);
     if (!entries.length) throw badRequest('لا يوجد تغيير');
     for (const [key, value] of entries) await setSetting(db, key, value, user.id);
-    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'settings.updated', entityType: 'settings', details: Object.fromEntries(entries), ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'settings.updated', entityType: 'settings', details: Object.fromEntries(entries), ip: clientIp(req) });
     ok(res, { settings: await getSettings(db) });
   }));
 

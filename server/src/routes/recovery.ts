@@ -4,6 +4,7 @@ import type { Db } from '../db.js';
 import { config } from '../config.js';
 import { badRequest, ok, tooMany, wrap } from '../http.js';
 import { logAudit } from '../audit.js';
+import { clientIp } from '../client-ip.js';
 
 /** الرسالة نفسها في كل الحالات: لا نكشف إن كان الكود أو الرقم مسجلًا عندنا. */
 const GENERIC_MESSAGE = 'لو البيانات دي مسجلة عندنا، الطلب وصل لإدارة المدرسة. تابع مع الإدارة لاستلام بيانات الدخول الجديدة.';
@@ -22,7 +23,7 @@ export function recoveryRoutes(db: Db): Router {
     const raw = body.data.kind === 'phone' ? normalise(body.data.identifier) : body.data.identifier.trim();
     if (body.data.kind === 'phone' && raw.replace(/\D/g, '').length < 8) throw badRequest('رقم التليفون غير مكتمل');
 
-    const ip = String((req as any).ip ?? 'unknown');
+    const ip = String(clientIp(req) ?? 'unknown');
     // حدّان: على البيان نفسه، وعلى الجهاز — وإلا صار السكربت يجرب أرقامًا بلا حد
     const idKey = `recovery:id:${body.data.kind}:${raw.toLowerCase()}`;
     const ipKey = `recovery:ip:${ip}`;
@@ -47,7 +48,7 @@ export function recoveryRoutes(db: Db): Router {
       }
       throw e;
     }
-    await logAudit(db, { action: 'recovery.requested', entityType: 'recovery', ip: (req as any).ip });
+    await logAudit(db, { action: 'recovery.requested', entityType: 'recovery', ip: clientIp(req) });
     ok(res, { message: GENERIC_MESSAGE });
   }));
 

@@ -7,6 +7,7 @@ import { requireAuth } from '../auth.js';
 import { isGuardianOf, teacherCanAccessClassSubject, teacherCanAccessClass } from '../permissions.js';
 import { logAudit } from '../audit.js';
 import { notify } from '../notify.js';
+import { clientIp } from '../client-ip.js';
 
 /** هل يحق لهذين الطرفين التحادث أصلًا؟ (قسم ١٢ من المواصفة) */
 async function canMessage(db: Db, a: any, bProfileId: string): Promise<boolean> {
@@ -137,7 +138,7 @@ export function messageRoutes(db: Db): Router {
       await tx.query(`insert into conversation_participants (conversation_id, profile_id) values ($1,$2)`, [convId, body.data.peerProfileId]);
     });
     const created = convId;
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'conversation.created', entityType: 'conversation', entityId: created, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'conversation.created', entityType: 'conversation', entityId: created, ip: clientIp(req) });
     ok(res, { id: created }, 201);
   }));
 
@@ -171,7 +172,7 @@ export function messageRoutes(db: Db): Router {
     await notify(db, peers.rows.map((x: any) => x.profile_id), {
       type: 'message', title: `رسالة من ${user.fullName}`, body: body.data.body.slice(0, 120), link: '/messages'
     });
-    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'message.sent', entityType: 'conversation', entityId: req.params.id, ip: (req as any).ip });
+    await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'message.sent', entityType: 'conversation', entityId: req.params.id, ip: clientIp(req) });
     ok(res, ins.rows[0], 201);
   }));
 
