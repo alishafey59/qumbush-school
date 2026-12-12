@@ -8,7 +8,10 @@ import { logAudit } from '../audit.js';
 /** CSV يفتح في Excel بالعربي: BOM + تهريب صحيح للحقول. */
 function toCsv(rows: Record<string, any>[], headers: [string, string][]): string {
   const esc = (v: any) => {
-    const s = v == null ? '' : String(v);
+    let s = v == null ? '' : String(v);
+    // حقن معادلات: Excel بينفّذ الخلية لو بدأت بـ= + - @ (أو tab/CR). التنصيص
+    // لوحده مش بيمنع ده. بنحط فاصلة عليا قبلها فتتحول لنص عادي.
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const head = headers.map(([, label]) => esc(label)).join(',');

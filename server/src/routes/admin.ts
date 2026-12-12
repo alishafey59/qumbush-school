@@ -2,7 +2,7 @@ import express, { Router } from 'express';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { badRequest, notFound, ok, wrap } from '../http.js';
+import { badRequest, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireRole, type SessionUser } from '../auth.js';
 import { hashSecret, randomCode, randomPin } from '../password.js';
 import { logAudit } from '../audit.js';
@@ -58,6 +58,14 @@ async function createStudentRecord(
 
 export function adminRoutes(db: Db): Router {
   const r = Router();
+
+  // أي معرّف في المسار لازم يكون UUID صالح، وإلا 404 بدل 500 من قاعدة البيانات
+  for (const p of ['id', 'gradeId', 'examId', 'studentId', 'conversationId']) {
+    r.param(p, (req, _res, next, val) => {
+      if (!isUuid(val)) return next(notFound('العنصر غير موجود'));
+      next();
+    });
+  }
   r.use((req, _res, next) => { requireRole(req, 'admin'); next(); });
 
   // ---------------- لوحة التحكم ----------------
@@ -703,6 +711,32 @@ export function adminRoutes(db: Db): Router {
   }));
 
   // ---------------- الامتحانات وإسناد المدرس ----------------
+  // كشف مناداة الامتحان: أرقام جلوس متسلسلة بالاسم (ترتيب عربي متطبع) + كود الطالب.
+  // بيُطبع ويُعلّق على باب اللجنة، فمفيش أرقام مخزّنة — تتولد من قايمة الفصل الحالية.
+  r.get('/exams/:examId/seating', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const ex = await db.query(
+      `select e.id, e.title, e.exam_date, null::text as starts_at, null::int as duration_minutes,
+              e.max_score::float8 as max_score,
+              s.name as subject_name, c.id as class_id, c.name as class_name, c.grade_level
+         from exams e join subjects s on s.id = e.subject_id join classes c on c.id = e.class_id
+        where e.id = $1`, [req.params.examId]);
+    const exam = ex.rows[0];
+    if (!exam) throw notFound('الامتحان غير موجود');
+    const rows = await db.query(
+      `select row_number() over (order by ar_normalize(p.full_name), s.student_code) as seat_no,
+              p.full_name, s.student_code, s.id as student_id,
+              g.score::float8 as score, g.status
+         from enrollments e
+         join students s on s.id = e.student_id
+         join profiles p on p.id = s.profile_id
+         left join grades g on g.exam_id = $2 and g.student_id = s.id
+        where e.class_id = $1 and e.status = 'active'
+        order by seat_no`, [exam.class_id, exam.id]);
+    const settings = await getSettings(db);
+    ok(res, { exam, schoolName: settings.school_name, rows: rows.rows });
+  }));
+
   r.get('/exams', wrap(async (_req, res) => {
     const rows = await db.query(
       `select e.id, e.title, e.max_score::float8 as max_score, e.weight::float8 as weight, e.exam_date, e.status,
@@ -879,6 +913,85 @@ export function adminRoutes(db: Db): Router {
       [req.params.examId]
     );
     ok(res, { exam: exam.rows[0], grades: rows.rows });
+  }));
+
+  // ---------- طلبات تصحيح الدرجات المنشورة ----------
+  r.get('/grade-change-requests', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const status = String(req.query.status ?? 'pending');
+    const rows = await db.query(
+      `select r.id, r.status, r.reason, r.proposed_score::float8 as proposed_score, r.created_at,
+              r.decision_note, r.decided_at,
+              g.id as grade_id, g.score::float8 as current_score,
+              e.title as exam_title, e.max_score::float8 as max_score,
+              c.name as class_name, s.name as subject_name,
+              p.full_name as student_name, st.student_code,
+              rp.full_name as requested_by_name
+         from grade_change_requests r
+         join grades g on g.id = r.grade_id
+         join exams e on e.id = g.exam_id
+         join subjects s on s.id = e.subject_id
+         join classes c on c.id = e.class_id
+         join students st on st.id = g.student_id
+         join profiles p on p.id = st.profile_id
+         join profiles rp on rp.id = r.requested_by
+        where ($1 = 'all' or r.status = $1)
+        order by r.created_at desc limit 100`, [status]);
+    const counts = await db.query(
+      `select count(*) filter (where status='pending')::int as pending,
+              count(*) filter (where status='approved')::int as approved,
+              count(*) filter (where status='rejected')::int as rejected
+         from grade_change_requests`);
+    ok(res, { requests: rows.rows, counts: counts.rows[0] });
+  }));
+
+  // الاعتماد بيعمل التلاتة في معاملة واحدة: الدرجة تتغير + الطلب يتقفل + السجل يتكتب.
+  r.post('/grade-change-requests/:id/approve', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ note: z.string().trim().max(500).optional() }).safeParse(req.body ?? {});
+    if (!body.success) throw badRequest('ملاحظة غير صالحة');
+    const out = await db.tx(async (tx) => {
+      // قفل صف الطلب لوحده (FOR UPDATE على join بيفشل/بيرجع فاضي مع RLS)
+      const q1 = await tx.query(
+        `select id, grade_id, proposed_score::float8 as proposed_score, status
+           from grade_change_requests where id = $1 for update`, [req.params.id]);
+      const reqRow0 = q1.rows[0];
+      if (!reqRow0) throw notFound('الطلب غير موجود');
+      const q2 = await tx.query(
+        `select g.score::float8 as current_score, e.max_score::float8 as max_score
+           from grades g join exams e on e.id = g.exam_id where g.id = $1`, [reqRow0.grade_id]);
+      const row = { ...reqRow0, ...q2.rows[0] };
+      if (!row.current_score && row.current_score !== 0) throw notFound('الدرجة غير موجودة');
+      if (row.status !== 'pending') throw badRequest('الطلب تمت معالجته بالفعل', 'already_decided');
+      if (row.proposed_score > row.max_score) throw badRequest('الدرجة المطلوبة أكبر من النهاية العظمى');
+      // نسجّل كذلك مين لمس الدرجة وامتى (grades مافيهاش updated_at، فيها reviewed_by/reviewed_at)
+      await tx.query(`update grades set score = $2, reviewed_by = $3, reviewed_at = now() where id = $1`,
+        [row.grade_id, row.proposed_score, user.id]);
+      await tx.query(
+        `update grade_change_requests set status = 'approved', decided_by = $2, decided_at = now(), decision_note = $3
+          where id = $1`, [row.id, user.id, body.data.note ?? null]);
+      await logAudit(tx, {
+        actorId: user.id, actorRole: 'admin', action: 'grade.change_approved', entityType: 'grade', entityId: row.grade_id,
+        details: { requestId: row.id, from: row.current_score, to: row.proposed_score }, ip: (req as any).ip
+      });
+      return { from: row.current_score, to: row.proposed_score };
+    });
+    ok(res, out);
+  }));
+
+  r.post('/grade-change-requests/:id/reject', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ note: z.string().trim().max(500).optional() }).safeParse(req.body ?? {});
+    if (!body.success) throw badRequest('ملاحظة غير صالحة');
+    const r2 = await db.query(
+      `update grade_change_requests set status = 'rejected', decided_by = $2, decided_at = now(), decision_note = $3
+        where id = $1 and status = 'pending' returning id`, [req.params.id, user.id, body.data.note ?? null]);
+    if (!r2.rows[0]) throw badRequest('الطلب غير موجود أو تمت معالجته بالفعل', 'already_decided');
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'grade.change_rejected', entityType: 'grade_change_request',
+      entityId: req.params.id, details: { note: body.data.note ?? null }, ip: (req as any).ip
+    });
+    ok(res, { status: 'rejected' });
   }));
 
   r.post('/grades/:gradeId/approve', wrap(async (req, res) => {
@@ -1096,12 +1209,20 @@ export function adminRoutes(db: Db): Router {
     if (body.confirm !== RESTORE_CONFIRM_WORD) {
       throw badRequest(`للاسترجاع اكتب كلمة «${RESTORE_CONFIRM_WORD}» في خانة التأكيد`);
     }
+    // نسخة أمان من الوضع الحالي **قبل** المسح، وترجع مع الرد عشان المتصفح
+    // ينزّلها للمدير فورًا. لو استرجع ملفًا غلط، دي طريقه للرجوع.
+    const settings = await getSettings(db);
+    const safety = await buildBackup(db, settings.school_name);
     const result = await restoreBackup(db, body.backup);
     await logAudit(db, {
       actorId: user.id, actorRole: 'admin', action: 'backup.restored', entityType: 'backup',
-      details: { rows: result.totalRows, files: result.files }, ip: (req as any).ip
+      details: {
+        rows: result.totalRows, files: result.files,
+        from: String(body.backup?.exportedAt ?? ''), fromSchool: String(body.backup?.schoolName ?? '')
+      },
+      ip: (req as any).ip
     });
-    ok(res, result);
+    ok(res, { ...result, safetyBackup: safety });
   }));
 
   r.get('/settings', wrap(async (_req, res) => {
@@ -1116,8 +1237,8 @@ export function adminRoutes(db: Db): Router {
       absence_threshold: z.coerce.number().int().min(1).max(60).optional(),
       pass_mark: z.coerce.number().min(0).max(100).optional(),
       max_upload_mb: z.coerce.number().min(1).max(50).optional(),
-      message_policy: z.string().trim().max(500).optional(),
-      retention_days: z.coerce.number().int().min(30).max(3650).optional()
+      // ملاحظة: message_policy وretention_days كانوا معروضين في الشاشة ومش مقروءين
+      // من أي كود، فاتشالوا بدل ما يوعدوا المدير بحاجة مش موجودة.
     }).safeParse(req.body);
     if (!schema.success) throw badRequest('قيمة إعداد غير صحيحة');
     const entries = Object.entries(schema.data).filter(([, v]) => v !== undefined);

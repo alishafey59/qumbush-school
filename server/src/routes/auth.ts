@@ -30,6 +30,14 @@ async function registerFailure(db: Db, key: string) {
   );
 }
 
+/** عدّاد فشل لكل عنوان. بيرجّع true لو تجاوز الحد. */
+async function registerIpFailure(db: Db, ip: string | null) {
+  if (!ip) return false;
+  const r = await db.query<{ limited: boolean }>('select bump_throttle($1,$2,$3) as limited',
+    [`login:ip:${ip}`, config.loginIpLimit, config.loginIpWindowMinutes]);
+  return Boolean(r.rows[0]?.limited);
+}
+
 async function clearFailures(db: Db, key: string) {
   await db.query('delete from login_attempts where identifier = $1', [key]);
 }
@@ -45,6 +53,19 @@ export function authRoutes(db: Db): Router {
       const { mode, identifier, secret } = parsed.data;
       const ip = (req as any).ip ?? null;
       const key = `${mode}:${identifier.toLowerCase()}`;
+
+      // حد المحاولات من نفس العنوان — قبل أي تحقق، فالتخمين ما بيوصلش للقاعدة أصلًا.
+      if (ip) {
+        const ipState = await db.query(
+          `select count, window_start from throttle_counters where key = $1`, [`login:ip:${ip}`]);
+        const st = ipState.rows[0];
+        const fresh = st && new Date(st.window_start) > new Date(Date.now() - config.loginIpWindowMinutes * 60_000);
+        if (fresh && Number(st.count) >= config.loginIpLimit) {
+          const retryAfter = Math.max(1, Math.ceil((new Date(st.window_start).getTime() + config.loginIpWindowMinutes * 60_000 - Date.now()) / 1000));
+          res.setHeader('Retry-After', String(retryAfter));
+          throw tooMany('محاولات دخول كثيرة من نفس الجهاز. حاول بعد قليل.', 'ip_throttled');
+        }
+      }
 
       const lock = await db.query('select attempts, locked_until from login_attempts where identifier = $1', [key]);
       if (lock.rows[0]?.locked_until && new Date(lock.rows[0].locked_until) > new Date()) {
@@ -62,6 +83,10 @@ export function authRoutes(db: Db): Router {
         const good = row && verifySecret(secret, row.password_hash);
         if (!good) {
           await registerFailure(db, key);
+          if (await registerIpFailure(db, ip)) {
+            res.setHeader('Retry-After', String(config.loginIpWindowMinutes * 60));
+            throw tooMany('محاولات دخول كثيرة من نفس الجهاز. حاول بعد قليل.', 'ip_throttled');
+          }
           await logAudit(db, { action: 'auth.login_failed', entityType: 'staff', entityId: identifier, ip, details: { mode } });
           throw unauthorized('اسم المستخدم أو كلمة المرور غير صحيحة', 'invalid_credentials');
         }
@@ -81,6 +106,11 @@ export function authRoutes(db: Db): Router {
         const row = q.rows[0];
         if (!row) {
           await registerFailure(db, key);
+          const ipHitStudent = await registerIpFailure(db, ip);
+          if (ipHitStudent) {
+            res.setHeader('Retry-After', String(config.loginIpWindowMinutes * 60));
+            throw tooMany('محاولات دخول كثيرة من نفس الجهاز. حاول بعد قليل.', 'ip_throttled');
+          }
           await logAudit(db, { action: 'auth.login_failed', entityType: 'student', entityId: identifier, ip, details: { mode } });
           throw unauthorized('كود الطالب أو الرقم السري غير صحيح', 'invalid_credentials');
         }
@@ -95,6 +125,10 @@ export function authRoutes(db: Db): Router {
             [row.code_id, config.loginMaxAttempts, config.loginLockMinutes]
           );
           await registerFailure(db, key);
+          if (await registerIpFailure(db, ip)) {
+            res.setHeader('Retry-After', String(config.loginIpWindowMinutes * 60));
+            throw tooMany('محاولات دخول كثيرة من نفس الجهاز. حاول بعد قليل.', 'ip_throttled');
+          }
           await logAudit(db, { action: 'auth.login_failed', entityType: 'student', entityId: identifier, ip, details: { mode } });
           throw unauthorized('كود الطالب أو الرقم السري غير صحيح', 'invalid_credentials');
         }

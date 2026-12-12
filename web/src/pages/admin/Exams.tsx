@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useMemo, useState } from 'react';
 import { Layout } from '../../components/Layout';
 import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Toast, Select, Field, Badge } from '../../components/ui';
@@ -120,6 +121,11 @@ export default function AdminExams() {
                       <td className="px-3 py-2.5 text-[11px] text-ink/45">{e.exam_date ? date(e.exam_date) : '—'}</td>
                       <td className="px-3 py-2.5 tabular-nums">{num(e.graded)}</td>
                       <td className="px-3 py-2.5 tabular-nums text-ink/60">{num(e.max_score)}</td>
+                      <td className="px-3 py-2.5">
+                        <Link to={`/admin/exams/${e.id}/seating`} className="whitespace-nowrap text-[11px] font-bold text-brand-700 hover:underline">
+                          كشف المناداة
+                        </Link>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

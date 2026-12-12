@@ -15,6 +15,7 @@ import { createApp } from '../server/src/app.js';
 import { config } from '../server/src/config.js';
 import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
+import { notify } from '../server/src/notify.js';
 import type { AddressInfo } from 'node:net';
 
 let pass = 0, fail = 0;
@@ -885,6 +886,174 @@ check('تجهيز رسائل النتيجة يعمل', prepared.status === 200 &
 const resultMsgs = (await q(`select count(*)::int as n from pending_notifications where kind='term_result'`)).rows[0].n;
 check('رسائل النتيجة اتجهّزت (control > 0)', resultMsgs > 0, `عدد=${resultMsgs}`);
 
+// ---------- 35) إعداد «أقصى حجم للملف» بقى مقروء فعلًا ----------
+const setLimit = await admin('PATCH', '/admin/settings', { max_upload_mb: 1 });
+check('المدير يضبط أقصى حجم للملف = 1 ميجابايت', setLimit.status === 200 && Number(setLimit.body?.data?.settings?.max_upload_mb) === 1);
+const bigFile = Buffer.alloc(2 * 1024 * 1024, 0x41);
+const tooBig = await admin('POST', '/files', {
+  title: 'ملف كبير', classId: otherClass.id, visibility: 'class',
+  filename: 'big.txt', mimeType: 'text/plain', dataBase64: bigFile.toString('base64')
+});
+check('ملف ٢ ميجابايت مرفوض بعد ضبط الحد على ١ = 400 too_large',
+  tooBig.status === 400 && tooBig.body?.error?.code === 'too_large', JSON.stringify(tooBig.body?.error ?? {}));
+const smallOk = await admin('POST', '/files', {
+  title: 'ملف صغير بعد ضبط الحد', classId: otherClass.id, visibility: 'class',
+  filename: 'small.txt', mimeType: 'text/plain', dataBase64: Buffer.from('صغير').toString('base64')
+});
+check('ونفس الإعداد ما يمنعش ملفًا صغيرًا (control)', smallOk.status === 201, JSON.stringify(smallOk.body?.error ?? {}));
+await admin('PATCH', '/admin/settings', { max_upload_mb: 5 });
+
+
+
+// ---------- 37) كشف المناداة: أرقام جلوس متسلسلة لكل طلاب الفصل ----------
+const examForSeating = (await q(
+  `select e.id, e.class_id, (select count(*)::int from enrollments en where en.class_id = e.class_id and en.status='active') as n
+     from exams e order by e.created_at desc limit 1`)).rows[0];
+check('شاهد: فيه امتحان وفصله فيه طلاب (control > 0)', !!examForSeating && examForSeating.n > 0, JSON.stringify(examForSeating ?? {}));
+const seating = await admin('GET', `/admin/exams/${examForSeating.id}/seating`);
+const sRows = seating.body?.data?.rows ?? [];
+check('كشف المناداة بيرجّع صفوفًا بعدد طلاب الفصل',
+  seating.status === 200 && sRows.length === examForSeating.n, `${sRows.length} vs ${examForSeating.n}`);
+check('أرقام الجلوس متسلسلة من ١ بلا تكرار',
+  sRows.every((r: any, i: number) => Number(r.seat_no) === i + 1), sRows.slice(0, 3).map((r: any) => r.seat_no).join(','));
+check('كل صف فيه اسم وكود طالب', sRows.every((r: any) => !!r.full_name && !!r.student_code));
+check('المدرس ممنوع من كشف المناداة = 403', (await teacher('GET', `/admin/exams/${examForSeating.id}/seating`)).status === 403);
+
+// ---------- 36) تصحيح درجة منشورة: طلب من المدرس واعتماد المدير ----------
+const pubGrades = (await q(
+  `select g.id, g.score::float8 as score, e.id as exam_id, e.max_score::float8 as max_score
+     from grades g join exams e on e.id = g.exam_id
+    where g.status = 'published'
+      and e.teacher_id = (select t.id from teachers t join profiles p on p.id = t.profile_id where p.username = 't.salah')
+    order by g.id limit 2`)).rows;
+check('شاهد: فيه درجات منشورة لامتحانات المدرس (control > 0)', pubGrades.length > 0, String(pubGrades.length));
+const pg1 = pubGrades[0];
+
+const noReason = await teacher('POST', `/teacher/grades/${pg1.id}/change-request`, { proposedScore: 10, reason: '  ' });
+check('طلب تصحيح بلا سبب مرفوض = 400', noReason.status === 400, JSON.stringify(noReason.body?.error ?? {}));
+const overMax = await teacher('POST', `/teacher/grades/${pg1.id}/change-request`, { proposedScore: pg1.max_score + 5, reason: 'تصحيح خطأ في الجمع' });
+check('درجة أكبر من النهاية العظمى مرفوضة = 400', overMax.status === 400, JSON.stringify(overMax.body?.error ?? {}));
+
+const req1 = await teacher('POST', `/teacher/grades/${pg1.id}/change-request`, { proposedScore: 17, reason: 'خطأ في جمع درجات السؤال الثالث' });
+check('طلب تصحيح بسبب واضح يُقبل = 201', req1.status === 201, JSON.stringify(req1.body?.error ?? {}));
+const gradeUntouched = (await q(`select score::float8 as s, status from grades where id=$1`, [pg1.id])).rows[0];
+check('الدرجة ما اتغيّرتش بمجرد الطلب (control)', gradeUntouched.s === pg1.score && gradeUntouched.status === 'published', JSON.stringify(gradeUntouched));
+const dupReq = await teacher('POST', `/teacher/grades/${pg1.id}/change-request`, { proposedScore: 18, reason: 'طلب تاني على نفس الدرجة' });
+check('طلب تاني معلّق على نفس الدرجة مرفوض = 400 already_pending',
+  dupReq.status === 400 && dupReq.body?.error?.code === 'already_pending', JSON.stringify(dupReq.body?.error ?? {}));
+
+const adminList = await admin('GET', '/admin/grade-change-requests?status=pending');
+const listed = (adminList.body?.data?.requests ?? []).find((r: any) => r.grade_id === pg1.id);
+check('المدير يشوف الطلب في قائمته بالسبب والاسم', !!listed && listed.reason.includes('السؤال الثالث') && !!listed.requested_by_name,
+  JSON.stringify(listed ?? {}).slice(0, 160));
+check('عدّاد الطلبات المعلّقة > 0 (control)', Number(adminList.body?.data?.counts?.pending ?? 0) > 0);
+check('المدرس لا يعتمد طلبه بنفسه = 403',
+  (await teacher('POST', `/admin/grade-change-requests/${listed.id}/approve`, {})).status === 403);
+
+const approve = await admin('POST', `/admin/grade-change-requests/${listed.id}/approve`, { note: 'معتمد بعد مراجعة كراسة الإجابة' });
+check('اعتماد الطلب ينجح', approve.status === 200, JSON.stringify(approve.body?.error ?? {}));
+const afterApprove = (await q(`select score::float8 as s from grades where id=$1`, [pg1.id])).rows[0];
+check('الدرجة اتغيّرت للقيمة المطلوبة', afterApprove.s === 17, String(afterApprove.s));
+const reqRow = (await q(`select status, decided_by, decided_at from grade_change_requests where id=$1`, [listed.id])).rows[0];
+check('الطلب اتقفل بحالة approved وباسم من اعتمده وامتى', reqRow.status === 'approved' && !!reqRow.decided_by && !!reqRow.decided_at);
+const auditApprove = Number((await q(
+  `select count(*)::int as n from audit_logs where action='grade.change_approved' and entity_id=$1`, [pg1.id])).rows[0].n);
+check('سجل العمليات فيه صف الاعتماد (control > 0)', auditApprove > 0, String(auditApprove));
+check('إعادة اعتماد نفس الطلب مرفوضة = 400',
+  (await admin('POST', `/admin/grade-change-requests/${listed.id}/approve`, {})).status === 400);
+
+// الرفض ما بيغيّرش الدرجة
+const pg2 = pubGrades[1] ?? null;
+if (pg2) {
+  const req2 = await teacher('POST', `/teacher/grades/${pg2.id}/change-request`, { proposedScore: 1, reason: 'طلب هيت رفضه' });
+  const id2 = req2.body?.data?.request?.id;
+  const rej = await admin('POST', `/admin/grade-change-requests/${id2}/reject`, { note: 'الدرجة صحيحة' });
+  const g2 = (await q(`select score::float8 as s from grades where id=$1`, [pg2.id])).rows[0];
+  check('رفض الطلب يسيب الدرجة زي ما هي', rej.status === 200 && g2.s === pg2.score, `${g2.s} vs ${pg2.score}`);
+}
+
+// ---------- 38) حالة القراءة وترتيب المحادثات (كانت بتفشل بصمت) ----------
+// قبل migration 026: الجدولين ماعندهمش سياسة تحديث، فـ`update ... read_at`
+// و`update ... last_message_at` كانوا بيرجعوا صفر صفوف بلا خطأ.
+const teacherProfile = (await q(`select id from profiles where username='t.salah'`)).rows[0].id;
+const readConv = await teacher('POST', '/messages/conversations', { peerProfileId: teacherProfile === (await q(`select id from profiles where username='admin'`)).rows[0].id ? null : (await q(`select id from profiles where username='admin'`)).rows[0].id, subject: 'اختبار حالة القراءة' });
+check('شاهد: فيه محادثة مفتوحة مع المدير', readConv.status === 200 || readConv.status === 201, JSON.stringify(readConv.body?.error ?? {}));
+const readConvId = readConv.body?.data?.id ?? readConv.body?.data?.conversation?.id;
+check('المحادثة اترجعت بمعرّف (شاهد)', !!readConvId, JSON.stringify(readConv.body ?? {}).slice(0, 120));
+
+await teacher('POST', `/messages/conversations/${readConvId}/messages`, { body: 'رسالة اختبار القراءة' });
+const lastAtBefore = (await q(`select last_message_at from conversations where id=$1`, [readConvId])).rows[0]?.last_message_at;
+check('إرسال رسالة بيحدّث last_message_at (كان بيرجع صفر صفوف)', !!lastAtBefore, String(lastAtBefore));
+
+const opened = await admin('GET', `/messages/conversations/${readConvId}`);
+const msgId = opened.body?.data?.messages?.[0]?.id;
+check('المدير يفتح المحادثة ويشوف الرسالة (شاهد > 0)', !!msgId, JSON.stringify(opened.body?.error ?? {}));
+const readAt = (await q(`select read_at from messages where id=$1`, [msgId])).rows[0]?.read_at;
+check('فتح المحادثة بيعلّم الرسالة مقروءة فعلًا (read_at)', !!readAt, String(readAt));
+
+
+// ---------- 39) ملكية الصفوف: مدرس ما يلمسش شغل مدرس تاني ----------
+// جلسة المدرس التاني: الجلسة القديمة ممكن تكون انتهت بعد الاسترجاع
+await staffLogin(sciTeacher, 't.karim');
+const ownTa = (await q(
+  `select ta.class_id, ta.subject_id from teacher_assignments ta
+     join teachers t on t.id = ta.teacher_id join profiles p on p.id = t.profile_id
+    where p.username = 't.salah' limit 1`)).rows[0];
+check('شاهد: للمدرس إسناد لاختبار الملكية', !!ownTa?.class_id);
+const ownAsg = await teacher('POST', '/assignments', { title: 'واجب ملكية الاختبار', classId: ownTa.class_id, subjectId: ownTa.subject_id, description: 'اختبار' });
+const ownAsgId = ownAsg.body?.data?.id;
+check('المدرس ينشئ واجبًا في فصله (شاهد)', !!ownAsgId, JSON.stringify(ownAsg.body?.error ?? {}));
+const patchOther = await sciTeacher('PATCH', `/assignments/${ownAsgId}`, { title: 'تعديل من مدرس تاني' });
+// 404 أو 403: الاتنين رفض. المدرس التاني أصلًا مش شايف الواجب تحت RLS.
+check('مدرس تاني ممنوع يعدّل واجب غيره (403/404)', [403, 404].includes(patchOther.status), `status=${patchOther.status}`);
+const delOther = await sciTeacher('DELETE', `/assignments/${ownAsgId}`);
+check('مدرس تاني ممنوع يحذف واجب غيره (403/404)', [403, 404].includes(delOther.status), `status=${delOther.status}`);
+const stillThere = (await q(`select count(*)::int as n from assignments where id=$1`, [ownAsgId])).rows[0].n;
+check('والواجب لسه موجود بعد محاولتي المدرس التاني (control = 1)', stillThere === 1, String(stillThere));
+
+const ownFileRes = await teacher('POST', '/files', {
+  title: 'ملف ملكية الاختبار', classId: ownTa.class_id, visibility: 'class',
+  filename: 'own.txt', mimeType: 'text/plain', dataBase64: Buffer.from('ملكية').toString('base64')
+});
+const ownFileId = ownFileRes.body?.data?.id;
+check('المدرس يرفع ملفًا (شاهد)', !!ownFileId, JSON.stringify(ownFileRes.body?.error ?? {}));
+const delFileOther = await sciTeacher('DELETE', `/files/${ownFileId}`);
+check('مدرس تاني ممنوع يحذف ملف غيره (403/404)', [403, 404].includes(delFileOther.status), `status=${delFileOther.status}`);
+check('والملف لسه موجود (control = 1)',
+  (await q(`select count(*)::int as n from educational_files where id=$1`, [ownFileId])).rows[0].n === 1);
+
+
+
+// ---------- 42) نوع الملف من محتواه مش من كلام العميل (M2) ----------
+const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001', 'hex');
+const fakePng = await admin('POST', '/files', {
+  title: 'صورة مزيفة', classId: ownTa.class_id, visibility: 'class',
+  filename: 'fake.png', mimeType: 'image/png', dataBase64: Buffer.from('<?php echo 1; ?>').toString('base64')
+});
+check('ملف مسمّى image/png ومحتواه نص → 400 bad_magic',
+  fakePng.status === 400 && fakePng.body?.error?.code === 'bad_magic', JSON.stringify(fakePng.body?.error ?? {}));
+const realPng = await admin('POST', '/files', {
+  title: 'صورة حقيقية', classId: ownTa.class_id, visibility: 'class',
+  filename: 'real.png', mimeType: 'image/png', dataBase64: pngBytes.toString('base64')
+});
+check('ونفس المسار بيقبل PNG حقيقي (control)', realPng.status === 201, JSON.stringify(realPng.body?.error ?? {}));
+const fakePdf = await admin('POST', '/files', {
+  title: 'PDF مزيف', classId: ownTa.class_id, visibility: 'class',
+  filename: 'fake.pdf', mimeType: 'application/pdf', dataBase64: Buffer.from('not a pdf').toString('base64')
+});
+check('PDF بمحتوى غلط مرفوض = 400', fakePdf.status === 400 && fakePdf.body?.error?.code === 'bad_magic');
+
+// ---------- 41) معرّف مش UUID → 404 مش 500 ----------
+const badId1 = await admin('POST', '/admin/students/undefined/reissue-code');
+const badId2 = await admin('POST', '/admin/students/not-a-uuid/reissue-code');
+const badId3 = await admin('POST', `/admin/students/00000000-0000-4000-8000-000000000000/reissue-code`);
+check('معرّف نصي غلط في إعادة إصدار الكود = 404 (مش 500)', badId1.status === 404 && badId2.status === 404,
+  `${badId1.status}/${badId2.status}`);
+check('معرّف UUID صالح لطالب غير موجود = 404', badId3.status === 404, String(badId3.status));
+check('نفس الحماية على كشف الكود', (await admin('POST', '/admin/students/undefined/reveal-code')).status === 404);
+check('ونفس الحماية على مسارات المدرس',
+  [404].includes((await teacher('PUT', '/teacher/exams/undefined/grades', { action: 'draft', grades: [] })).status));
+
 // ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
 // القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
 const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
@@ -903,6 +1072,18 @@ check('النسخة فيها الدرجات والحضور (control > 0)',
   gradesBefore > 0 && backup?.counts?.grades === gradesBefore && attendanceBefore > 0 && backup?.counts?.attendance === attendanceBefore,
   `درجات ${backup?.counts?.grades}/${gradesBefore} حضور ${backup?.counts?.attendance}/${attendanceBefore}`);
 check('النسخة فيها بايتات الملفات المرفوعة (control > 0)', Array.isArray(backup?.files) && backup.files.length > 0, String(backup?.files?.length));
+const exportedProfiles = (backup?.tables?.profiles ?? []) as any[];
+const exportedCodes = (backup?.tables?.student_codes ?? []) as any[];
+check('النسخة فيها ملفات المستخدمين (control > 0)', exportedProfiles.length > 0, String(exportedProfiles.length));
+check('مفيش هاش كلمة سر واحد في النسخة (كادر «!» وطلاب null)',
+  exportedProfiles.every((p) => p.password_hash === '!' || p.password_hash === null),
+  exportedProfiles.slice(0, 2).map((p) => String(p.password_hash)).join(','));
+check('مفيش هاش PIN واحد في النسخة — كلها «!»',
+  exportedCodes.length > 0 && exportedCodes.every((c) => c.pin_hash === '!'), String(exportedCodes.length));
+const rawDump = JSON.stringify(backup);
+const realHash = (await q(`select password_hash from profiles limit 1`)).rows[0]?.password_hash;
+check('هاش حقيقي من القاعدة مش موجود في نص الملف', !!realHash && !rawDump.includes(realHash), String(realHash ?? '').slice(0, 12));
+
 check('ملف النسخة مش بيتكتب على قرص السيرفر',
   JSON.stringify(fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir).sort() : []) === JSON.stringify(filesOnDiskBefore));
 check('المدرس ممنوع من النسخة = 403', (await teacher('GET', '/admin/backup')).status === 403);
@@ -924,8 +1105,23 @@ check('ملف من نظام تاني مرفوض = 400', wrongFormat.status === 4
 check('الاسترجاع ممنوع على المدرس = 403',
   (await teacher('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup })).status === 403);
 
+const adminHashBefore = (await q(`select password_hash from profiles where username = 'admin'`)).rows[0]?.password_hash;
 const restored = await admin('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup });
 check('الاسترجاع نجح', restored.status === 200, JSON.stringify(restored.body?.error ?? ''));
+const safety = (restored.body?.data as any)?.safetyBackup;
+check('الاسترجاع بيرجّع نسخة أمان من الوضع اللي قبل المسح',
+  safety?.format === 'qumbush-backup' && Object.keys(safety?.tables ?? {}).length > 20,
+  JSON.stringify(safety?.counts?.students ?? null));
+check('نسخة الأمان بتصوّر الحالة قبل الاسترجاع فعلًا (الدرجات كانت ممسوحة)',
+  safety?.counts?.grades === 0 && safety?.counts?.students === studentsBefore,
+  `درجات ${safety?.counts?.grades} / طلاب ${safety?.counts?.students} من ${studentsBefore}`);
+
+const adminHashAfter = (await q(`select password_hash from profiles where username = 'admin'`)).rows[0]?.password_hash;
+check('بعد الاسترجاع: هاش كلمة سر المدير زي ما كان بالظبط (الاسترجاع ما بيقفلش الحسابات)',
+  !!adminHashBefore && adminHashAfter === adminHashBefore, `${String(adminHashBefore).slice(0, 8)} vs ${String(adminHashAfter).slice(0, 8)}`);
+const newCodeHash = (await q(`select count(*)::int as n from student_codes where pin_hash <> '!'`)).rows[0].n;
+check('بيانات دخول الطلاب الحالية اتحفظت برضه (control > 0)', Number(newCodeHash) > 0, String(newCodeHash));
+
 const studentsAfter = (await q(`select count(*)::int as n from students`)).rows[0].n;
 const gradesAfter = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 const attendanceAfter = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
@@ -939,6 +1135,139 @@ check('ملفات المدرسة رجعت على القرص', filesAfter.length 
   `${filesAfter.length} vs ${filesOnDiskBefore.length}`);
 const backupAudit = Number((await q(`select count(*)::int as n from audit_logs where action in ('backup.exported','backup.restored')`)).rows[0].n);
 check('التنزيل والاسترجاع مسجّلين في سجل العمليات (control > 0)', backupAudit > 0, String(backupAudit));
+
+// ---------- 32) الإشعارات: شاشة وعدّاد وتعليم كمقروء ----------
+// الاسترجاع بيمسح الجلسات (truncate ... cascade بينزل على sessions لأنها مربوطة
+// بـprofiles). ده سلوك مقصود: أي حد داخل يتسجّل خروج بعد استرجاع. فبنعيد الدخول.
+const afterRestoreSession = await guardian('GET', '/notifications');
+check('الاسترجاع بيسجّل خروج الجميع (الجلسة القديمة بقت 401)', afterRestoreSession.status === 401,
+  String(afterRestoreSession.status));
+const gRelogin = await staffLogin(guardian, 'g.mahmoud');
+check('الدخول تاني بعد الاسترجاع يعمل', gRelogin.status === 200, JSON.stringify(gRelogin.body?.error ?? {}));
+
+const gProf = (await q(`select profile_id from guardians where profile_id is not null limit 1`)).rows[0]?.profile_id;
+check('في ولي أمر له حساب مربوط (شاهد)', !!gProf, String(gProf));
+const nBefore = await guardian('GET', '/notifications');
+const unreadBefore = nBefore.body?.data?.unread ?? -1;
+check('ولي الأمر يقرأ إشعاراته = 200 (شاهد: عدّاد رقم)', nBefore.status === 200 && unreadBefore >= 0,
+  `status=${nBefore.status} body=${JSON.stringify(nBefore.body).slice(0, 300)}`);
+await owner(() => notify(db, [gProf], { type: 'absence', title: 'غياب اليوم', body: 'ابنك غاب في الحصة الأولى', link: '/guardian' }));
+const nAfter = await guardian('GET', '/notifications');
+const unreadAfter = nAfter.body?.data?.unread ?? -1;
+check('الإشعار الجديد ظاهر وعدّاد غير المقروء زاد واحد', unreadAfter === unreadBefore + 1, `${unreadBefore} → ${unreadAfter}`);
+const newNotif = (nAfter.body?.data?.notifications ?? []).find((n: any) => n.title === 'غياب اليوم');
+check('الإشعار فيه نوعه ورابطه', !!newNotif && newNotif.type === 'absence' && newNotif.link === '/guardian', JSON.stringify(newNotif ?? {}));
+await studentA2('POST', '/auth/login', { mode: 'student', identifier: approved.body.data.credentials.code, secret: approved.body.data.credentials.pin });
+const studentNotifs = await studentA2('GET', '/notifications');
+check('الطالب ما يشوفش إشعار ولي الأمر',
+  studentNotifs.status === 200 && !(studentNotifs.body?.data?.notifications ?? []).some((n: any) => n.id === newNotif.id));
+const markedRead = await guardian('POST', `/notifications/${newNotif.id}/read`);
+const nRead = await guardian('GET', '/notifications');
+check('تعليم إشعار كمقروء بينقّص العدّاد', markedRead.status === 200 && nRead.body?.data?.unread === unreadAfter - 1,
+  `${nRead.body?.data?.unread}`);
+const readAllRes = await guardian('POST', '/notifications/read-all');
+const nAll = await guardian('GET', '/notifications');
+check('تعليم الكل كمقروء يصفّر العدّاد', readAllRes.status === 200 && nAll.body?.data?.unread === 0,
+  `${nAll.body?.data?.unread} / marked ${readAllRes.body?.data?.marked}`);
+
+// ---------- 33) ولي الأمر: أيام الغياب والواجبات على بطاقة الابن ----------
+const kidsNow = await guardian('GET', '/guardian/children');
+const kidCard = kidsNow.body?.data?.children?.[0];
+check('بطاقة الابن فيها حقول الغياب والواجبات', Array.isArray(kidCard?.absences) && Array.isArray(kidCard?.homework));
+const testDay = '2026-11-30';
+const dayBefore = (await q(`select count(*)::int as n from attendance where student_id=$1 and attendance_date=$2`, [kidCard.student_id, testDay])).rows[0].n;
+check('شاهد: اليوم اللي هنجربه مفيش فيه غياب مسجّل', dayBefore === 0, String(dayBefore));
+const kidClass = (await q(`select class_id from enrollments where student_id=$1 and status='active' limit 1`, [kidCard.student_id])).rows[0].class_id;
+const anySubject = (await q(`select id, name from subjects order by name limit 1`)).rows[0];
+const recorder = (await q(`select id from profiles where role='teacher' limit 1`)).rows[0].id;
+await q(`insert into attendance (class_id, subject_id, student_id, attendance_date, session_no, status, recorded_by)
+         values ($1,$2,$3,$4,1,'absent',$5)`, [kidClass, anySubject.id, kidCard.student_id, testDay, recorder]);
+const kidsAfter = await guardian('GET', '/guardian/children');
+const kidAfter = kidsAfter.body?.data?.children?.find((c: any) => c.student_id === kidCard.student_id);
+check('الغياب ظاهر لولي الأمر بالتاريخ واسم المادة',
+  !!kidAfter?.absences?.some((a: any) => a.date === testDay && a.subject_name === anySubject.name),
+  JSON.stringify(kidAfter?.absences?.slice(0, 2) ?? []));
+
+const hwId = (await q(`insert into assignments (title, subject_id, class_id, due_at, status)
+                       values ('واجب اختبار الغياب', $1, $2, now() + interval '3 days', 'published') returning id`,
+  [anySubject.id, kidClass])).rows[0].id;
+const kidsHw = await guardian('GET', '/guardian/children');
+const kidHw = kidsHw.body?.data?.children?.find((c: any) => c.student_id === kidCard.student_id);
+check('الواجب المستحق ظاهر بعنوانه ومادته',
+  !!kidHw?.homework?.some((h: any) => h.id === hwId && h.subject_name === anySubject.name),
+  JSON.stringify(kidHw?.homework?.slice(0, 2) ?? []));
+const hwOtherClass = (await q(`select id from classes where id <> $1 limit 1`, [kidClass])).rows[0]?.id;
+const otherHw = (await q(`insert into assignments (title, subject_id, class_id, due_at, status)
+                          values ('واجب فصل آخر', $1, $2, now() + interval '3 days', 'published') returning id`,
+  [anySubject.id, hwOtherClass])).rows[0].id;
+const kidsOther = await guardian('GET', '/guardian/children');
+const kidOther = kidsOther.body?.data?.children?.find((c: any) => c.student_id === kidCard.student_id);
+check('واجب فصل تاني ما يظهرش لولي الأمر (شاهد: واجب فصله ظاهر)',
+  !!kidOther?.homework?.some((h: any) => h.id === hwId) && !kidOther?.homework?.some((h: any) => h.id === otherHw),
+  JSON.stringify(kidOther?.homework?.map((h: any) => h.title) ?? []));
+
+// ---------- 34) حصص النهاردة للمدرس ----------
+// الجلسة القديمة للمدرس ماتت مع الاسترجاع (زي ولي الأمر فوق) — نعيد الدخول.
+await staffLogin(teacher, 't.salah');
+const tdStart = await teacher('GET', '/teacher/dashboard');
+check('لوحة المدرس بترجّع حصص النهاردة ويومها',
+  tdStart.status === 200 && Array.isArray(tdStart.body?.data?.today) && !!tdStart.body?.data?.todayDate,
+  JSON.stringify(tdStart.body?.data?.todayDate ?? null));
+const slotRow = (await q(
+  `select ta.teacher_id, ta.class_id, ta.subject_id, t.profile_id
+     from teacher_assignments ta join teachers t on t.id = ta.teacher_id
+    where t.profile_id = (select id from profiles where username = 't.salah') limit 1`
+)).rows[0];
+check('شاهد: للمدرس إسناد فعلي', !!slotRow?.teacher_id);
+const termRow = (await q(`select id from terms order by starts_on desc limit 1`)).rows[0].id;
+const dow = (await q(`select extract(dow from (now() at time zone 'Africa/Cairo')::date)::int as d`)).rows[0].d;
+await q(`insert into timetable_slots (class_id, subject_id, teacher_id, term_id, day_of_week, period_no, starts_at, ends_at)
+         values ($1,$2,$3,$4,$5,11,'11:00','11:45')`,
+  [slotRow.class_id, slotRow.subject_id, slotRow.teacher_id, termRow, dow]);
+const tdAfterSlot = await teacher('GET', '/teacher/dashboard');
+const slot1 = (tdAfterSlot.body?.data?.today ?? []).find((t: any) => t.period_no === 11);
+check('حصة النهاردة ظاهرة بفصلها ومادتها وعدد طلابها',
+  !!slot1 && slot1.class_name && slot1.subject_name && slot1.students > 0, JSON.stringify(slot1 ?? {}));
+// نبدأ من حالة معروفة: نمسح حضور النهاردة لهذا الفصل/المادة (فحوص تانية سجّلت قبلنا)
+await q(`delete from attendance where class_id=$1 and subject_id=$2 and attendance_date=(now() at time zone 'Africa/Cairo')::date`,
+  [slotRow.class_id, slotRow.subject_id]);
+const tdClean = await teacher('GET', '/teacher/dashboard');
+const slotClean = (tdClean.body?.data?.today ?? []).find((t: any) => t.period_no === 11);
+check('من غير حضور مسجّل: الحصة بتظهر «لسه» (taken=false)', slotClean?.taken === false, String(slotClean?.taken));
+await q(`insert into attendance (class_id, subject_id, student_id, attendance_date, session_no, status, recorded_by)
+         select $1, $2, e.student_id, (now() at time zone 'Africa/Cairo')::date, 1, 'present', $3
+           from enrollments e where e.class_id = $1 and e.status = 'active'`,
+  [slotRow.class_id, slotRow.subject_id, slotRow.profile_id]);
+const tdAfterAttendance = await teacher('GET', '/teacher/dashboard');
+const slot2 = (tdAfterAttendance.body?.data?.today ?? []).find((t: any) => t.period_no === 11);
+check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (control: كانت false)', slot2?.taken === true, String(slot2?.taken));
+
+
+
+// ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------
+// آخر فحص في الملف عن قصد: بيقفل الـIP بتاع الجلسة الاختبارية، فلازم يكون بعد
+// كل تسجيل دخول تاني. لو حطيته في النص هيفشل فحوص مش قصّرها.
+// نبدأ من عدّاد نظيف: فحوص سابقة عملت محاولات فاشلة عن قصد من نفس العنوان
+await q(`delete from throttle_counters where key like 'login:ip:%'`);
+const ipClient = client();
+const attempts: number[] = [];
+for (let i = 0; i < 12; i++) {
+  const r = await ipClient('POST', '/auth/login', { mode: 'staff', identifier: `no-such-user-${i}`, secret: 'WrongPass123' });
+  attempts.push(r.status);
+}
+const firstThrottle = attempts.findIndex((st) => st === 429);
+check('محاولات فاشلة متكررة من نفس الجهاز بتتقفل = 429', firstThrottle > 0, `statuses=${attempts.join(',')}`);
+check('القفل بعد ١٠ محاولات فاشلة مش بعد محاولة واحدة',
+  firstThrottle === 10, `أول 429 عند المحاولة ${firstThrottle + 1}`);
+check('المحاولة الأخيرة لسه 429 (القفل بيثبت مش بيفتح لوحده)', attempts[attempts.length - 1] === 429, String(attempts[attempts.length - 1]));
+const throttledRes = await fetch(`${BASE}/auth/login`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ mode: 'staff', identifier: 'admin', secret: 'Whatever123' })
+});
+check('الرد فيه Retry-After بالثواني', Number(throttledRes.headers.get('retry-after') ?? 0) > 0, String(throttledRes.headers.get('retry-after')));
+check('حتى كلمة السر الصحيحة بتترفض أثناء القفل = 429', throttledRes.status === 429, String(throttledRes.status));
+const ipRow = (await q(`select count from throttle_counters where key like 'login:ip:%'`)).rows[0];
+check('العدّاد متسجّل في قاعدة البيانات (control > 0)', Number(ipRow?.count ?? 0) > 0, JSON.stringify(ipRow ?? {}));
 
 server.close();
 await db.close();

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { badRequest, forbidden, notFound, ok, wrap } from '../http.js';
+import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireAuth } from '../auth.js';
 import { isGuardianOf, teacherCanAccessClassSubject, teacherCanAccessClass } from '../permissions.js';
 import { logAudit } from '../audit.js';
@@ -45,6 +45,14 @@ async function canMessage(db: Db, a: any, bProfileId: string): Promise<boolean> 
 
 export function messageRoutes(db: Db): Router {
   const r = Router();
+
+  // أي معرّف في المسار لازم يكون UUID صالح، وإلا 404 بدل 500 من قاعدة البيانات
+  for (const p of ['id', 'gradeId', 'examId', 'studentId', 'conversationId']) {
+    r.param(p, (req, _res, next, val) => {
+      if (!isUuid(val)) return next(notFound('العنصر غير موجود'));
+      next();
+    });
+  }
 
   r.get('/conversations', wrap(async (req, res) => {
     const user = requireAuth(req);

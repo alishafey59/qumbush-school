@@ -13,6 +13,8 @@ export default function AdminSettings() {
   const [restoreMsg, setRestoreMsg] = useState('');
   const [confirmWord, setConfirmWord] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<any>(null);
+  const [safetyNote, setSafetyNote] = useState('');
   const [toast, setToast] = useState('');
   const [err, setErr] = useState('');
 
@@ -25,9 +27,7 @@ export default function AdminSettings() {
         school_name: form.school_name,
         absence_threshold: Number(form.absence_threshold),
         pass_mark: Number(form.pass_mark),
-        max_upload_mb: Number(form.max_upload_mb),
-        retention_days: Number(form.retention_days),
-        message_policy: form.message_policy
+        max_upload_mb: Number(form.max_upload_mb)
       });
       setToast('تم حفظ الإعدادات');
       await reload();
@@ -53,6 +53,30 @@ export default function AdminSettings() {
     } catch (e2: any) { setErr(e2.message ?? 'تعذّر التنزيل'); } finally { setDlBusy(false); }
   };
 
+  const saveJson = (data: unknown, name: string) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const pickRestoreFile = async (f: File | null) => {
+    setRestoreFile(f); setPreview(null); setRestoreMsg(''); setSafetyNote(''); setErr('');
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text());
+      if (parsed?.format !== 'qumbush-backup') { setErr('الملف ده مش نسخة احتياطية من هذا النظام'); setRestoreFile(null); return; }
+      setPreview({
+        exportedAt: parsed.exportedAt,
+        schoolName: parsed.schoolName,
+        students: parsed?.counts?.students ?? 0,
+        grades: parsed?.counts?.grades ?? 0,
+        tables: parsed?.tables ? Object.keys(parsed.tables).length : 0,
+        files: Array.isArray(parsed.files) ? parsed.files.length : 0
+      });
+    } catch { setErr('الملف تالف أو مش JSON صالح'); setRestoreFile(null); }
+  };
+
   const doRestore = async () => {
     if (!restoreFile) { setErr('اختر ملف النسخة أولًا'); return; }
     if (confirmWord.trim() !== 'استرجاع') { setErr('اكتب كلمة «استرجاع» في خانة التأكيد'); return; }
@@ -60,9 +84,13 @@ export default function AdminSettings() {
     setRestoreBusy(true); setErr(''); setRestoreMsg('');
     try {
       const parsed = JSON.parse(await restoreFile.text());
-      const r = await api.post<{ totalRows: number; files: number }>('/admin/backup/restore', { confirm: 'استرجاع', backup: parsed });
-      setRestoreMsg(`تم الاسترجاع: ${r.totalRows} صف و${r.files} ملف`);
-      setConfirmWord(''); setRestoreFile(null);
+      const r = await api.post<{ totalRows: number; files: number; safetyBackup?: unknown }>('/admin/backup/restore', { confirm: 'استرجاع', backup: parsed });
+      if (r.safetyBackup) {
+        saveJson(r.safetyBackup, `qumbush-before-restore-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
+        setSafetyNote('ونزلت نسخة أمان من الوضع اللي كان قبل الاسترجاع على جهازك.');
+      }
+      setRestoreMsg(`تم الاسترجاع: ${r.totalRows} صف و${r.files} ملف.`);
+      setConfirmWord(''); setRestoreFile(null); setPreview(null);
     } catch (e2: any) { setErr(e2.message ?? 'تعذّر الاسترجاع'); } finally { setRestoreBusy(false); }
   };
 
@@ -86,16 +114,11 @@ export default function AdminSettings() {
             <Field label="درجة النجاح (%)" hint="تُستخدم في تقارير الأداء">
               <input className="input" type="number" min={0} max={100} value={form.pass_mark ?? 50} onChange={(e) => setForm({ ...form, pass_mark: e.target.value })} />
             </Field>
-            <Field label="أقصى حجم للملف (ميجابايت)">
+            <Field label="أقصى حجم للملف (ميجابايت)" hint="الحد الفعلي هو الأصغر بين الرقم ده وحدّ الخادم">
               <input className="input" type="number" min={1} max={50} value={form.max_upload_mb ?? 5} onChange={(e) => setForm({ ...form, max_upload_mb: e.target.value })} />
             </Field>
-            <Field label="مدة الاحتفاظ بالبيانات (أيام)">
-              <input className="input" type="number" min={30} max={3650} value={form.retention_days ?? 365} onChange={(e) => setForm({ ...form, retention_days: e.target.value })} />
-            </Field>
           </div>
-          <div className="mt-4">
-            <Field label="سياسة المراسلة"><textarea className="input" rows={3} value={form.message_policy ?? ''} onChange={(e) => setForm({ ...form, message_policy: e.target.value })} /></Field>
-          </div>
+
         </Card>
 
         {err && <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{err}</div>}
@@ -109,6 +132,8 @@ export default function AdminSettings() {
             الملف ده فيه بيانات المدرسة كلها: أسماء الطلاب والدرجات والحضور وأرقام أولياء الأمور والملفات المرفوعة.
             نزّله على جهازك واحفظه في مكان آمن، <span className="underline">وما تبعتهوش لأي حد</span>.
             الملف بيتولّد ويتسلّم لك في نفس اللحظة، ومش بيتخزّن على السيرفر.
+            <br />
+            <span className="underline">النسخة مش فيها كلمات سر ولا أرقام سرية.</span> لو استرجعت، الطلاب والكادر هيحتاجوا كود/كلمة جديدة — بيانات الدخول الحالية بتفضل زي ما هي.
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button type="button" className="btn-primary" onClick={downloadBackup} disabled={dlBusy}>
@@ -116,26 +141,49 @@ export default function AdminSettings() {
             </button>
             <span className="text-xs text-slate-500">حجم الملف يكبر مع عدد الملفات المرفوعة.</span>
           </div>
+          <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
+            اعمل نسخة <span className="underline">مرة كل أسبوع على الأقل</span>، واحفظها على جهازك أو على Google Drive.
+          </div>
         </Card>
 
         <Card className="card-pad">
           <SectionTitle title="استرجاع من نسخة" hint="يمسح بيانات المدرسة الحالية ويستبدلها ببيانات الملف" />
           <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold leading-6 text-red-800">
             الاسترجاع عملية مدمّرة: كل بيانات المدرسة الحالية تُمسح وتُستبدل ببيانات الملف. اعمل نسخة من الوضع الحالي الأول.
+            <br />
+            وبعد الاسترجاع <span className="underline">هيتسجّل خروج الجميع</span> (بما فيهم إنت)، فسجّل دخول تاني واطمّن على البيانات.
+            <br />
+            <span className="underline">والاسترجاع بيرجّع كلمة سر المدير لحالتها وقت النسخة.</span> لو غيّرتها بعد آخر نسخة، هتحتاج الكلمة القديمة أو «استعادة الدخول».
           </div>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="ملف النسخة الاحتياطية (.json)">
-              <input className="input" type="file" accept="application/json,.json" onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)} />
+              <div className="flex items-center gap-2">
+                <input id="restore-file" type="file" accept="application/json,.json" className="sr-only"
+                  onChange={(e) => pickRestoreFile(e.target.files?.[0] ?? null)} />
+                <label htmlFor="restore-file" className="btn-ghost cursor-pointer whitespace-nowrap">اختار ملف النسخة</label>
+                <span className="truncate text-xs font-bold text-slate-600">
+                  {restoreFile ? restoreFile.name : 'ما فيش ملف مختار'}
+                </span>
+              </div>
             </Field>
-            <Field label="للتأكيد اكتب كلمة: استرجاع">
+            <Field label="للتأكيد اكتب كلمة: استرجاع" hint="مش زرار. لازم تكتب الكلمة بنفسك">
               <input className="input" value={confirmWord} onChange={(e) => setConfirmWord(e.target.value)} placeholder="استرجاع" />
             </Field>
           </div>
+          {preview && (
+            <div className="mt-4 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold leading-6 text-slate-800">
+              النسخة اللي هتترجع: <span className="text-brand-800">{preview.schoolName || 'بدون اسم'}</span>
+              {' — '}تاريخ النسخة: <span dir="ltr">{preview.exportedAt ? new Date(preview.exportedAt).toLocaleString('ar-EG') : 'غير معروف'}</span>
+              <br />
+              فيها {preview.students} طالب و{preview.grades} درجة و{preview.tables} جدول و{preview.files} ملف.
+              <span className="text-red-700"> راجع التاريخ قبل ما تأكّد: استرجاع نسخة قديمة بيرجّع المدرسة لحالتها وقتها.</span>
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button type="button" className="btn-primary bg-red-700 hover:bg-red-800" onClick={doRestore} disabled={restoreBusy}>
               {restoreBusy ? 'جارٍ الاسترجاع…' : 'استرجاع البيانات'}
             </button>
-            {restoreMsg && <span className="text-xs font-bold text-emerald-700">{restoreMsg}</span>}
+            {restoreMsg && <span className="text-xs font-bold text-emerald-700">{restoreMsg} {safetyNote}</span>}
           </div>
         </Card>
       </div>

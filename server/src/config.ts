@@ -18,6 +18,13 @@ export const config = {
   loginLockMinutes: num(process.env.LOGIN_LOCK_MINUTES, 15),
   recoveryIdLimit: num(process.env.RECOVERY_ID_LIMIT, 5),
   recoveryIpLimit: num(process.env.RECOVERY_IP_LIMIT, 15),
+  // حد محاولات الدخول من نفس العنوان: القفل بالاسم بيحمي حسابًا واحدًا،
+  // ده بيحمي المدرسة من تخمين أسماء مستخدمين متوقعة من جهاز واحد.
+  loginIpLimit: num(process.env.LOGIN_IP_LIMIT, 10),
+  loginIpWindowMinutes: num(process.env.LOGIN_IP_WINDOW_MINUTES, 10),
+  // عدد الوكلاء الموثوقين أمام التطبيق. Express بيحسب req.ip من x-forwarded-for
+  // بأمان حسب الرقم ده. Render = 1. لو قدامه Cloudflare كمان = 2.
+  trustProxy: num(process.env.TRUST_PROXY, process.env.NODE_ENV === 'production' ? 1 : 0),
   recoveryWindowMinutes: num(process.env.RECOVERY_WINDOW_MINUTES, 15),
   recoveryQueueCap: num(process.env.RECOVERY_QUEUE_CAP, 200),
   cookieSecure: bool(process.env.COOKIE_SECURE, process.env.NODE_ENV === 'production'),

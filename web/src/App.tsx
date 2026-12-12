@@ -16,6 +16,9 @@ import AdminExams from './pages/admin/Exams';
 import AdminImport from './pages/admin/Import';
 import AdminComponents from './pages/admin/Components';
 import ResultsPage from './pages/shared/Results';
+import NotificationsPage from './pages/shared/NotificationsPage';
+import AdminGradeChanges from './pages/admin/GradeChanges';
+import ExamSeating from './pages/admin/ExamSeating';
 import DailyRegister from './pages/shared/DailyRegister';
 import AdminNotifications from './pages/admin/Notifications';
 import StudentDashboard from './pages/student/Dashboard';
@@ -59,7 +62,9 @@ export default function App() {
       <Route path="/admin/notifications" element={<Guard role="admin"><AdminNotifications /></Guard>} />
       <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
       <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
+      <Route path="/admin/grade-changes" element={<Guard role="admin"><AdminGradeChanges /></Guard>} />
       <Route path="/admin/exams" element={<Guard role="admin"><AdminExams /></Guard>} />
+      <Route path="/admin/exams/:examId/seating" element={<Guard role="admin"><ExamSeating /></Guard>} />
       <Route path="/admin/components" element={<Guard role="admin"><AdminComponents /></Guard>} />
       <Route path="/admin/import" element={<Guard role="admin"><AdminImport /></Guard>} />
       <Route path="/admin/content" element={<Guard role="admin"><ContentPage /></Guard>} />
@@ -83,6 +88,7 @@ export default function App() {
       <Route path="/guardian" element={<Guard role="guardian"><GuardianDashboard /></Guard>} />
       <Route path="/guardian/timetable" element={<Guard role="guardian"><TimetablePage /></Guard>} />
 
+      <Route path="/notifications" element={<Guard role={user?.role ?? 'student'}><NotificationsPage /></Guard>} />
       <Route path="/results" element={<Guard role={user?.role ?? 'student'}><ResultsPage /></Guard>} />
       <Route path="/messages" element={<Guard role={user?.role ?? 'student'}><MessagesPage /></Guard>} />
 

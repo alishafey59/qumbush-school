@@ -40,6 +40,9 @@ export async function createApp(db: Db) {
     next();
   });
 
+  // لازم قبل أي قراءة لـreq.ip: من غيره كل الطلبات جاية من IP الـproxy،
+  // فحدّ المحاولات يبقى عدّادًا واحدًا للمدرسة كلها (يقفل الجميع) أو بلا معنى.
+  if (config.trustProxy > 0) app.set('trust proxy', config.trustProxy);
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
 

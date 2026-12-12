@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Layout } from '../../components/Layout';
 import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Toast, Select, Badge } from '../../components/ui';
@@ -33,8 +34,9 @@ const TONE: Record<string, string> = {
 export default function TeacherAttendance() {
   const [ctx, setCtx] = useState<Ctx | null>(null);
   const [ctxError, setCtxError] = useState('');
-  const [classId, setClassId] = useState('');
-  const [subjectId, setSubjectId] = useState('');
+  const [sp] = useSearchParams();
+  const [classId, setClassId] = useState(sp.get('classId') ?? '');
+  const [subjectId, setSubjectId] = useState(sp.get('subjectId') ?? '');
   const [sessionNo, setSessionNo] = useState(1);
   const [date, setDate] = useState('');
   const [rows, setRows] = useState<Row[]>([]);

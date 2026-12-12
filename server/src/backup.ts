@@ -22,6 +22,14 @@ export const RESTORE_CONFIRM_WORD = 'استرجاع';
 /** جداول لا تُنقل: الترحيلات تُدار بالكود، والجلسات رموز مؤقتة لا بيانات مدرسة. */
 const SKIP_TABLES = new Set(['schema_migrations', 'sessions']);
 
+/** أعمدة بيانات دخول: لا تُصدَّر ولا تُسترجَع من الملف. */
+const SECRET_COLUMNS: Record<string, string[]> = {
+  profiles: ['password_hash'],
+  student_codes: ['pin_hash']
+};
+/** علامة «مفيش بيانات دخول» — هاش غير صالح، فالدخول مستحيل بها. */
+const NO_CREDENTIAL = '!';
+
 export interface BackupFileData {
   storagePath: string;
   base64: string;
@@ -84,6 +92,16 @@ export async function buildBackup(db: Db, schoolName: string): Promise<BackupFil
     for (const t of tables) {
       const r = await db.query(`select * from "${t}"`);
       data[t] = r.rows as Record<string, unknown>[];
+      // النسخة بيانات مدرسة، مش خزنة مفاتيح: الهاشات مش بتخرج في الملف أبدًا.
+      // (الاسترجاع بيسيب بيانات الدخول الحالية زي ما هي — شوف restoreBackup.)
+      for (const row of data[t]) {
+        for (const col of SECRET_COLUMNS[t] ?? []) {
+          if (!(col in row)) continue;
+          // قيد profiles_staff_login_ck: حساب الطالب لازم password_hash = null،
+          // والكادر لازم قيمة غير فاضية. فبنحط null للطالب و«!» للكادر.
+          row[col] = t === 'profiles' && row.role === 'student' ? null : NO_CREDENTIAL;
+        }
+      }
       counts[t] = r.rows.length;
     }
     const mig = await db.query<{ version: string }>('select version from schema_migrations order by version');
@@ -146,6 +164,18 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
       let replica = false;
       try { await tx.exec(`set local session_replication_role = replica`); replica = true; } catch { replica = false; }
 
+      // بيانات الدخول الحالية: تُقرأ قبل المسح وتُعاد بعد الإدخال.
+      // الملف ما فيهوش هاشات، فبدون كده الاسترجاع كان هيقفل كل حسابات المدرسة
+      // (والمدير نفسه) بره النظام.
+      const keepProfiles = new Map(
+        (await tx.query<{ id: string; password_hash: string }>('select id, password_hash from profiles')).rows
+          .map((r) => [r.id, r.password_hash])
+      );
+      const keepCodes = new Map(
+        (await tx.query<{ id: string; pin_hash: string }>('select id, pin_hash from student_codes')).rows
+          .map((r) => [r.id, r.pin_hash])
+      );
+
       const order = replica ? target : await insertOrder(tx, target);
       await tx.exec(`truncate table ${target.map((t) => `"${t}"`).join(', ')} restart identity cascade`);
 
@@ -166,6 +196,15 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
             [JSON.stringify(slice)]
           );
         }
+      }
+
+      // إعادة بيانات الدخول للي كان موجود قبل الاسترجاع فقط؛ أي حساب جديد
+      // في الملف بياخد '!' (لازم إعادة إصدار كود/كلمة).
+      for (const [id, hash] of keepProfiles) {
+        await tx.query(`update profiles set password_hash = $2 where id = $1`, [id, hash]);
+      }
+      for (const [id, hash] of keepCodes) {
+        await tx.query(`update student_codes set pin_hash = $2 where id = $1`, [id, hash]);
       }
 
       // تسلسلات المعرفات: الصفوف دخلت بمعرّفاتها الأصلية، فالتسلسل لازم يتقدّم

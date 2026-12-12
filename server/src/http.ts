@@ -16,6 +16,9 @@ export const forbidden = (msg = 'ليس لديك صلاحية للوصول إل�
 export const notFound = (msg = 'العنصر غير موجود', code = 'not_found') => new ApiError(404, code, msg);
 export const tooMany = (msg = 'محاولات كثيرة. حاول لاحقًا.', code = 'too_many_attempts') => new ApiError(429, code, msg);
 
+/** معرّف UUID صالح؟ أي معرّف مش UUID بيروح لقاعدة البيانات بيرمي 500 — المفروض 404. */
+export const isUuid = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
 export const wrap =
   (fn: (req: any, res: Response, next: NextFunction) => Promise<unknown>) =>
   (req: Request, res: Response, next: NextFunction) => {

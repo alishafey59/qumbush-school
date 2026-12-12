@@ -8,6 +8,8 @@ interface Child {
   student_id: string; full_name: string; student_code: string; class_name: string | null;
   grades: { title: string; subject_name: string; max_score: number; score: number | null; pct: number | null; published_at: string }[];
   attendance: { present: number; absent: number; late: number; excused: number; total: number; rate: number };
+  absences: { date: string; subject_name: string | null; session_no: number | null; source: 'session' | 'daily' }[];
+  homework: { id: string; title: string; due_at: string | null; subject_name: string }[];
 }
 interface Resp { children: Child[]; notifications: { id: string; title: string; body: string | null; created_at: string }[] }
 
@@ -62,6 +64,41 @@ export default function GuardianDashboard() {
                       { label: 'متأخر', value: c.attendance.late, color: '#C6A15B' },
                       { label: 'غائب', value: c.attendance.absent, color: '#DC2626' }
                     ]} />
+                </div>
+              </div>
+
+              <div className="mt-5 grid gap-5 border-t border-line/70 pt-4 lg:grid-cols-2">
+                <div>
+                  <h3 className="mb-2 text-xs font-bold text-ink/50">أيام الغياب</h3>
+                  {!c.absences.length ? <EmptyState title="مفيش غياب مسجّل" /> : (
+                    <ul className="space-y-1.5">
+                      {c.absences.map((a, i) => (
+                        <li key={i} className="flex items-center justify-between rounded-lg bg-red-50/60 px-2.5 py-1.5 text-xs">
+                          <span className="font-bold">{date(a.date)}</span>
+                          <span className="text-ink/60">
+                            {a.source === 'daily' ? 'الدفتر اليومي' : (a.subject_name ?? '—')}
+                            {a.source === 'session' && a.session_no ? ` · الحصة ${a.session_no}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div>
+                  <h3 className="mb-2 text-xs font-bold text-ink/50">واجبات مستحقة</h3>
+                  {!c.homework.length ? <EmptyState title="مفيش واجبات مستحقة" /> : (
+                    <ul className="space-y-1.5">
+                      {c.homework.map((h) => (
+                        <li key={h.id} className="rounded-lg bg-amber-50/60 px-2.5 py-1.5 text-xs">
+                          <div className="font-bold">{h.title}</div>
+                          <div className="text-ink/60">
+                            {h.subject_name}
+                            {h.due_at ? ` · التسليم ${date(h.due_at)}` : ' · بدون موعد محدد'}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
             </Card>

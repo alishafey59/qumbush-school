@@ -12,6 +12,9 @@ interface Resp {
   exams: { id: string; title: string; max_score: number; exam_date: string | null; subject_name: string; class_name: string; graded: number; submitted: number; approved: number; published: number; returned: number }[];
   announcements: { id: string; title: string; body: string; publish_at: string; is_pinned: boolean }[];
   timetable: { day_of_week: number; period_no: number; starts_at: string; ends_at: string; subject_name: string; class_name: string }[];
+  today: { period_no: number; starts_at: string; ends_at: string; class_id: string; class_name: string; subject_id: string; subject_name: string; students: number; taken: boolean }[];
+  todayDate: string;
+  nowCairo: string;
 }
 
 export default function TeacherDashboard() {
@@ -33,6 +36,45 @@ export default function TeacherDashboard() {
           <StatCard label="بانتظار الاعتماد" value={num(data.counts.awaiting_review)} icon={<IconChart />} />
           <StatCard label="معادة للتعديل" value={num(data.counts.returned)} tone="red" icon={<IconAlert />} />
         </div>
+
+        <Card className="card-pad">
+          <SectionTitle
+            title="حصص النهاردة"
+            hint={`${date(data.todayDate)} — اضغط «سجّل الحضور» والحصة بتتفتح جاهزة`}
+          />
+          {!data.today.length ? (
+            <EmptyState title="مفيش حصص ليك النهاردة" hint="لو ده مش متوقّع، راجع الجدول الدراسي أو تواصل مع الإدارة." />
+          ) : (
+            <ul className="space-y-2">
+              {data.today.map((t) => {
+                const current = t.starts_at <= data.nowCairo && data.nowCairo < t.ends_at;
+                const passed = data.nowCairo >= t.ends_at;
+                return (
+                  <li key={`${t.period_no}-${t.class_id}-${t.subject_id}`}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${current ? 'border-brand-600 bg-brand-50/60' : 'border-line/70'}`}>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold">{t.subject_name}</span>
+                        <Badge>فصل {t.class_name}</Badge>
+                        {current && <Badge tone="bg-brand-600 text-white">دلوقتي</Badge>}
+                        {t.taken && <Badge tone="bg-emerald-50 text-emerald-700">تم تسجيل الحضور</Badge>}
+                      </div>
+                      <div className="mt-1 text-[11px] text-ink/50">
+                        الحصة {t.period_no} · <span dir="ltr" className="whitespace-nowrap">{t.starts_at}–{t.ends_at}</span> · الطلاب {num(t.students)}
+                      </div>
+                    </div>
+                    <Link
+                      to={`/teacher/attendance?classId=${t.class_id}&subjectId=${t.subject_id}`}
+                      className={`${t.taken ? 'btn-ghost' : 'btn-primary'} !px-3 !py-1.5 !text-xs`}
+                    >
+                      {t.taken ? 'تعديل الحضور' : passed ? 'سجّل الحضور (فاتت)' : 'سجّل الحضور'}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Card className="card-pad">

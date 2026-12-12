@@ -37,6 +37,15 @@ export function commonRoutes(db: Db): Router {
     ok(res, { notifications: rows.rows, unread: rows.rows.filter((n: any) => !n.is_read).length });
   }));
 
+  // تعليم كل الإشعارات كمقروءة لصاحب الجلسة وحده (RLS تحدّد الصفوف أصلًا)
+  r.post('/notifications/read-all', wrap(async (req, res) => {
+    const user = requireAuth(req);
+    const r2 = await db.query(
+      `update notifications set is_read = true where profile_id = $1 and is_read = false`, [user.id]
+    );
+    ok(res, { marked: r2.rowCount });
+  }));
+
   r.post('/notifications/:id/read', wrap(async (req, res) => {
     const user = requireAuth(req);
     await db.query(`update notifications set is_read = true where id=$1 and profile_id=$2`, [req.params.id, user.id]);

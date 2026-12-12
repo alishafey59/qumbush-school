@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { config } from '../config.js';
-import { badRequest, forbidden, notFound, ok, wrap } from '../http.js';
+import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireAuth, requireRole } from '../auth.js';
 import { teacherCanAccessClass, teacherCanAccessClassSubject } from '../permissions.js';
 import { logAudit } from '../audit.js';
@@ -32,6 +32,14 @@ const asConflict = (e: any) => {
 
 export function contentRoutes(db: Db): Router {
   const r = Router();
+
+  // أي معرّف في المسار لازم يكون UUID صالح، وإلا 404 بدل 500 من قاعدة البيانات
+  for (const p of ['id', 'gradeId', 'examId', 'studentId', 'conversationId']) {
+    r.param(p, (req, _res, next, val) => {
+      if (!isUuid(val)) return next(notFound('العنصر غير موجود'));
+      next();
+    });
+  }
 
   // ---------------- الواجبات ----------------
   r.get('/assignments', wrap(async (req, res) => {

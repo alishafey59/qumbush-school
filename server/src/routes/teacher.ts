@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { badRequest, forbidden, notFound, ok, wrap } from '../http.js';
+import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireRole, type SessionUser } from '../auth.js';
 import { logAudit } from '../audit.js';
 import { teacherAssignments, teacherCanAccessClass, teacherCanAccessClassSubject } from '../permissions.js';
@@ -33,6 +33,14 @@ async function assertExamAccess(db: Db, user: SessionUser, examId: string) {
 
 export function teacherRoutes(db: Db): Router {
   const r = Router();
+
+  // أي معرّف في المسار لازم يكون UUID صالح، وإلا 404 بدل 500 من قاعدة البيانات
+  for (const p of ['id', 'gradeId', 'examId', 'studentId', 'conversationId']) {
+    r.param(p, (req, _res, next, val) => {
+      if (!isUuid(val)) return next(notFound('العنصر غير موجود'));
+      next();
+    });
+  }
   r.use((req, _res, next) => { requireRole(req, 'teacher'); next(); });
 
   r.get('/dashboard', wrap(async (req, res) => {
@@ -89,13 +97,32 @@ export function teacherRoutes(db: Db): Router {
         [user.teacherId]
       )
     ]);
+    // حصص النهاردة: أهم حاجة في يوم المدرس — بضغطة واحدة على الحضور
+    const today = await db.query(
+      `select ts.period_no, to_char(ts.starts_at,'HH24:MI') as starts_at, to_char(ts.ends_at,'HH24:MI') as ends_at,
+              c.id as class_id, c.name as class_name, s.id as subject_id, s.name as subject_name,
+              (select count(*)::int from enrollments e where e.class_id = c.id and e.status = 'active') as students,
+              exists(select 1 from attendance a
+                      where a.class_id = c.id and a.subject_id = s.id
+                        and a.attendance_date = (now() at time zone 'Africa/Cairo')::date) as taken
+         from timetable_slots ts
+         join classes c on c.id = ts.class_id
+         join subjects s on s.id = ts.subject_id
+        where ts.teacher_id = $1
+          and ts.day_of_week = extract(dow from (now() at time zone 'Africa/Cairo')::date)
+        order by ts.period_no`,
+      [user.teacherId]
+    );
     ok(res, {
       assignments,
       classes: classes.rows,
       counts: counts.rows[0],
       exams: exams.rows,
       announcements: announcements.rows,
-      timetable: timetable.rows
+      timetable: timetable.rows,
+      today: today.rows,
+      todayDate: todayInCairo(),
+      nowCairo: new Date().toLocaleTimeString('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit' })
     });
   }));
 
@@ -263,6 +290,58 @@ export function teacherRoutes(db: Db): Router {
         guardian_name: (byStudent.get(r.id) as any)?.guardian_name ?? null
       }))
     });
+  }));
+
+  // طلب تصحيح درجة **منشورة**: المدرس ما بيعدّلهاش مباشرة، بيطلب والمدير يعتمد.
+  // السبب إجباري (>= 5 أحرف) لأن ده اللي بيمنع «تصحيح» من غير ورق.
+  r.post('/grades/:gradeId/change-request', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const body = z.object({
+      proposedScore: z.coerce.number().min(0),
+      reason: z.string().trim().min(5, 'اكتب سبب التصحيح (٥ أحرف على الأقل)').max(500)
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات الطلب غير مكتملة');
+
+    const g = await db.query(
+      `select g.id, g.score::float8 as score, g.status, e.id as exam_id, e.max_score::float8 as max_score, e.teacher_id
+         from grades g join exams e on e.id = g.exam_id where g.id = $1`, [req.params.gradeId]);
+    const grade = g.rows[0];
+    if (!grade) throw notFound('الدرجة غير موجودة');
+    if (grade.teacher_id !== user.teacherId) throw forbidden('هذه الدرجة ليست لامتحان من امتحاناتك');
+    if (grade.status !== 'published') throw badRequest('التصحيح بالطلب للدرجات المنشورة فقط؛ الدرجة غير المنشورة تعدّلها مباشرة', 'not_published');
+    if (body.data.proposedScore > grade.max_score) throw badRequest(`الدرجة أكبر من النهاية العظمى (${grade.max_score})`);
+
+    const pending = await db.query(
+      `select id from grade_change_requests where grade_id = $1 and status = 'pending'`, [grade.id]);
+    if (pending.rows[0]) throw badRequest('فيه طلب تصحيح معلّق لنفس الدرجة بالفعل', 'already_pending');
+
+    const ins = await db.query(
+      `insert into grade_change_requests (grade_id, requested_by, reason, proposed_score)
+       values ($1,$2,$3,$4) returning id, status, created_at`,
+      [grade.id, user.id, body.data.reason, body.data.proposedScore]);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'teacher', action: 'grade.change_requested', entityType: 'grade', entityId: grade.id,
+      details: { from: grade.score, to: body.data.proposedScore }, ip: (req as any).ip
+    });
+    ok(res, { request: ins.rows[0] }, 201);
+  }));
+
+  r.get('/grade-change-requests', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const rows = await db.query(
+      `select r.id, r.status, r.reason, r.proposed_score::float8 as proposed_score, r.created_at,
+              r.decision_note, r.decided_at,
+              g.id as grade_id, g.score::float8 as current_score, e.title as exam_title, e.max_score::float8 as max_score,
+              p.full_name as student_name, s.name as subject_name
+         from grade_change_requests r
+         join grades g on g.id = r.grade_id
+         join exams e on e.id = g.exam_id
+         join students st on st.id = g.student_id
+         join profiles p on p.id = st.profile_id
+         join subjects s on s.id = e.subject_id
+        where e.teacher_id = $1
+        order by r.created_at desc limit 50`, [user.teacherId]);
+    ok(res, { requests: rows.rows });
   }));
 
   r.post('/attendance', wrap(async (req, res) => {

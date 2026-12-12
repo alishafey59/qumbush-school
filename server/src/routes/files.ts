@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { config } from '../config.js';
+import { getSettings } from '../settings.js';
 import { badRequest, forbidden, notFound, ok, wrap } from '../http.js';
 import { requireAuth, requireRole } from '../auth.js';
 import { canViewFile, getStudentContext, guardianChildren } from '../permissions.js';
@@ -20,6 +21,18 @@ const ALLOWED_MIME = [
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 ];
+
+/** بصمات الصور: أول بايتات الملف الحقيقية (magic bytes). */
+function looksLike(mime: string, buf: Buffer): boolean {
+  const starts = (bytes: number[]) => bytes.every((b, i) => buf[i] === b);
+  switch (mime) {
+    case 'image/png': return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case 'image/jpeg': return starts([0xff, 0xd8, 0xff]);
+    case 'image/gif': return buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a';
+    case 'image/webp': return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    default: return true;   // بقية الأنواع المسموحة (نصوص/CSV/Office) مالهاش بصمة ثابتة
+  }
+}
 
 export function fileRoutes(db: Db): Router {
   const r = Router();
@@ -84,9 +97,20 @@ export function fileRoutes(db: Db): Router {
     if (!ALLOWED_MIME.includes(d.mimeType)) throw badRequest('نوع الملف غير مسموح', 'mime_not_allowed');
     const buf = Buffer.from(d.dataBase64, 'base64');
     if (!buf.length) throw badRequest('الملف فارغ');
-    if (buf.length > config.maxUploadBytes) throw badRequest('حجم الملف أكبر من الحد المسموح', 'too_large');
+    // الحد الفعلي = الأصغر بين حدّ الخادم (MAX_UPLOAD_BYTES) وحدّ المدير في الإعدادات.
+    // قبل كده الإعداد ده كان معروضًا في الشاشة ومش مقروء من أي كود.
+    const st = await getSettings(db);
+    const settingLimit = Math.round(Number(st.max_upload_mb ?? 5) * 1024 * 1024);
+    const limit = Math.min(config.maxUploadBytes, settingLimit);
+    if (buf.length > limit) {
+      throw badRequest(`حجم الملف أكبر من الحد المسموح (${Math.round(limit / 1024 / 1024)} ميجابايت)`, 'too_large');
+    }
+    // نوع الملف من محتواه، مش من كلام العميل: كل صيغة مسموحة ليها بصمة معروفة.
     if (d.mimeType === 'application/pdf' && buf.subarray(0, 4).toString() !== '%PDF') {
       throw badRequest('الملف لا يبدو ملف PDF صالحًا', 'bad_magic');
+    }
+    if (!looksLike(d.mimeType, buf)) {
+      throw badRequest('محتوى الملف لا يطابق نوعه', 'bad_magic');
     }
     const safeName = d.filename.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 120);
     const rel = `${randomUUID()}-${safeName}`;

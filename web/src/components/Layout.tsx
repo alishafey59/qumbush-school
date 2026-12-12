@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, roleLabel, homeFor } from '../lib/auth';
 import { InstallButton } from './InstallButton';
+import { api } from '../lib/api';
 import {
-  IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook, IconKey
+  IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook, IconKey, IconAlert
 } from './Icons';
 
 export interface NavItem { to: string; label: string; icon: ReactNode; end?: boolean }
@@ -16,6 +17,7 @@ export const NAV: Record<string, NavItem[]> = {
     { to: '/admin/notifications', label: 'رسائل أولياء الأمور', icon: <IconBell /> },
     { to: '/admin/staff', label: 'المدرسون وأولياء الأمور', icon: <IconTeacher /> },
     { to: '/admin/grades', label: 'مراجعة الدرجات', icon: <IconChart /> },
+    { to: '/admin/grade-changes', label: 'طلبات تصحيح الدرجات', icon: <IconAlert /> },
     { to: '/admin/exams', label: 'الامتحانات', icon: <IconBook /> },
     { to: '/admin/components', label: 'مكوّنات التقييم', icon: <IconChart /> },
     { to: '/results', label: 'نتيجة الترم', icon: <IconChart /> },
@@ -31,6 +33,7 @@ export const NAV: Record<string, NavItem[]> = {
   ],
   teacher: [
     { to: '/teacher', label: 'لوحة المدرس', icon: <IconHome />, end: true },
+    { to: '/notifications', label: 'الإشعارات', icon: <IconBell /> },
     { to: '/teacher/attendance', label: 'تسجيل الحضور', icon: <IconUsers /> },
     { to: '/teacher/daily', label: 'الدفتر اليومي', icon: <IconCalendar /> },
     { to: '/teacher/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
@@ -41,12 +44,14 @@ export const NAV: Record<string, NavItem[]> = {
   ],
   student: [
     { to: '/student', label: 'صفحتي', icon: <IconHome />, end: true },
+    { to: '/notifications', label: 'الإشعارات', icon: <IconBell /> },
     { to: '/student/timetable', label: 'الجدول والامتحانات', icon: <IconCalendar /> },
     { to: '/results', label: 'نتيجتي', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
   ],
   guardian: [
     { to: '/guardian', label: 'متابعة الأبناء', icon: <IconHome />, end: true },
+    { to: '/notifications', label: 'الإشعارات', icon: <IconBell /> },
     { to: '/guardian/timetable', label: 'الجدول والامتحانات', icon: <IconCalendar /> },
     { to: '/results', label: 'النتيجة', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
@@ -67,8 +72,19 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const location = useLocation();
   if (!user) return null;
   const items = NAV[user.role] ?? [];
+
+  // عدّاد غير المقروء: يُحدَّث عند كل انتقال بين الصفحات (بلا استعلام متكرر)
+  useEffect(() => {
+    let alive = true;
+    api.get<{ unread: number }>('/notifications')
+      .then((d) => { if (alive) setUnread(d.unread); })
+      .catch(() => { /* الشبكة مقطوعة: منعرضش عدّاد غلط */ });
+    return () => { alive = false; };
+  }, [location.pathname]);
 
   const doLogout = async () => { await logout(); navigate('/login', { replace: true }); };
 
@@ -130,6 +146,19 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
               {subtitle && <p className="truncate text-[11px] text-ink/50">{subtitle}</p>}
             </div>
             {actions}
+            <button
+              type="button"
+              onClick={() => navigate('/notifications')}
+              className="relative rounded-lg p-2 text-ink/60 hover:bg-white"
+              aria-label={unread ? `الإشعارات: ${unread} غير مقروء` : 'الإشعارات'}
+            >
+              <IconBell size={20} />
+              {unread > 0 && (
+                <span className="absolute -top-0.5 left-0 grid h-4 min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-extrabold text-white">
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </button>
             <InstallButton />
             <div className="hidden sm:flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-1.5">
               <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-50 text-[11px] font-extrabold text-brand-700">

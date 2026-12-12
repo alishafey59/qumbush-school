@@ -14,14 +14,34 @@ export function guardianRoutes(db: Db): Router {
     const children = await guardianChildren(db, user.guardianId!);
     const out = [];
     for (const ch of children) {
-      const [grades, att] = await Promise.all([
+      const [grades, att, absences, homework] = await Promise.all([
         db.query(
           `select e.title, s.name as subject_name, e.max_score::float8 as max_score, g.score::float8 as score,
                   round((100.0*g.score/e.max_score)::numeric,1)::float8 as pct, g.published_at
              from grades g join exams e on e.id=g.exam_id join subjects s on s.id=e.subject_id
             where g.student_id=$1 and g.status='published' order by g.published_at desc nulls last limit 20`,
           [ch.student_id]),
-        db.query(`select status, count(*)::int as n from attendance where student_id=$1 group by status`, [ch.student_id])
+        db.query(`select status, count(*)::int as n from attendance where student_id=$1 group by status`, [ch.student_id]),
+        // أيام الغياب نفسها: أي يوم وأي مادة. ولي الأمر مش محتاج رقمًا مجرّدًا.
+        db.query(
+          `select a.attendance_date::text as date, s.name as subject_name, a.session_no, 'session' as source
+             from attendance a join subjects s on s.id = a.subject_id
+            where a.student_id = $1 and a.status = 'absent'
+            union all
+           select d.attendance_date::text as date, null::text as subject_name, null::smallint as session_no, 'daily' as source
+             from daily_attendance d
+            where d.student_id = $1 and d.status = 'absent'
+            order by date desc limit 8`,
+          [ch.student_id]),
+        // الواجبات المستحقة على فصل الطالب
+        db.query(
+          `select a.id, a.title, a.due_at, s.name as subject_name
+             from assignments a
+             join subjects s on s.id = a.subject_id
+             join enrollments e on e.class_id = a.class_id and e.student_id = $1 and e.status = 'active'
+            where a.status = 'published' and (a.due_at is null or a.due_at > now())
+            order by a.due_at nulls last limit 8`,
+          [ch.student_id])
       ]);
       const counts: Record<string, number> = { present: 0, absent: 0, late: 0, excused: 0 };
       for (const row of att.rows) counts[row.status] = row.n;
@@ -29,7 +49,9 @@ export function guardianRoutes(db: Db): Router {
       out.push({
         ...ch,
         grades: grades.rows,
-        attendance: { ...counts, total, rate: total ? Math.round((1000 * (counts.present + counts.late)) / total) / 10 : 0 }
+        attendance: { ...counts, total, rate: total ? Math.round((1000 * (counts.present + counts.late)) / total) / 10 : 0 },
+        absences: absences.rows,
+        homework: homework.rows
       });
     }
     const notifications = await db.query(

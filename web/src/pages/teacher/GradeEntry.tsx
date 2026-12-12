@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Layout } from '../../components/Layout';
-import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Toast, Badge } from '../../components/ui';
+import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Toast, Badge, Modal, Field } from '../../components/ui';
 import { api, ApiError } from '../../lib/api';
 import { num, date, STATUS_LABELS, statusTone } from '../../lib/format';
 
@@ -20,6 +20,11 @@ export default function GradeEntry() {
   const [error, setError] = useState('');
   const [scores, setScores] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [reqFor, setReqFor] = useState<{ gradeId: string; name: string; current: number } | null>(null);
+  const [reqScore, setReqScore] = useState('');
+  const [reqReason, setReqReason] = useState('');
+  const [reqErr, setReqErr] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
 
@@ -86,6 +91,20 @@ export default function GradeEntry() {
 
   const status = data.students.find((s) => s.status)?.status ?? 'draft';
 
+  const sendRequest = async () => {
+    if (!reqFor) return;
+    setReqErr('');
+    if (reqReason.trim().length < 5) { setReqErr('اكتب سبب التصحيح (٥ أحرف على الأقل)'); return; }
+    setReqBusy(true);
+    try {
+      await api.post(`/teacher/grades/${reqFor.gradeId}/change-request`, {
+        proposedScore: Number(reqScore), reason: reqReason.trim()
+      });
+      setToast({ message: 'تم إرسال طلب التصحيح للمدير', tone: 'ok' });
+      setReqFor(null); setReqScore(''); setReqReason('');
+    } catch (e: any) { setReqErr(e.message ?? 'تعذّر إرسال الطلب'); } finally { setReqBusy(false); }
+  };
+
   return (
     <Layout title="إدخال الدرجات" subtitle={`${data.exam.subject_name} · فصل ${data.exam.class_name}`}>
       {toast && <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} />}
@@ -143,12 +162,45 @@ export default function GradeEntry() {
                         <Badge tone={statusTone(s.status)}>{STATUS_LABELS[s.status] ?? s.status}</Badge>
                       </span>
                     )}
+                    {s.status === 'published' && s.grade_id && (
+                      <button
+                        type="button"
+                        className="shrink-0 rounded-lg border border-line px-2 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-50"
+                        onClick={() => { setReqFor({ gradeId: s.grade_id!, name: s.full_name, current: s.score ?? 0 }); setReqScore(String(s.score ?? '')); setReqReason(''); setReqErr(''); }}
+                      >
+                        طلب تصحيح
+                      </button>
+                    )}
                   </li>
                 );
               })}
             </ul>
           )}
         </Card>
+
+        <Modal open={!!reqFor} onClose={() => setReqFor(null)} title={`طلب تصحيح درجة — ${reqFor?.name ?? ''}`}
+          footer={
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn-ghost !px-3 !py-2 !text-xs" onClick={() => setReqFor(null)}>إلغاء</button>
+              <button type="button" className="btn-primary !px-3 !py-2 !text-xs" disabled={reqBusy} onClick={sendRequest}>
+                {reqBusy ? 'جارٍ الإرسال…' : 'إرسال الطلب للمدير'}
+              </button>
+            </div>
+          }>
+          <div className="space-y-3">
+            <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold leading-6 text-amber-900">
+              الدرجة منشورة وولي الأمر شافها. مش هتتغيّر غير لما المدير يعتمد الطلب، والسبب بيتسجّل في سجل العمليات.
+            </p>
+            <Field label="الدرجة الحالية"><div className="input bg-slate-50">{num(reqFor?.current ?? 0)} / {num(data.exam.max_score)}</div></Field>
+            <Field label="الدرجة المطلوبة">
+              <input className="input" inputMode="decimal" value={reqScore} onChange={(e) => setReqScore(e.target.value.replace(/[^\d.]/g, ''))} />
+            </Field>
+            <Field label="سبب التصحيح (إجباري)" hint="اكتب سببًا واضحًا — ده اللي بيتحفظ في سجل العمليات">
+              <textarea className="input" rows={3} value={reqReason} onChange={(e) => setReqReason(e.target.value)} />
+            </Field>
+            {reqErr && <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{reqErr}</div>}
+          </div>
+        </Modal>
 
         {data.students.length > 0 && !locked && (
           <div className="sticky bottom-16 z-20 lg:bottom-4">
