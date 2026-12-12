@@ -93,6 +93,9 @@ function pgliteAdapter(client: PGlite): Db {
       });
     },
     async tx(fn) {
+      // تنبيه: لازم يُنادى داخل dbContext.run(...). من غير سياق، ctx بيبقى
+      // undefined فما بيتعلّمش inTx، والاستعلامات الداخلية تدخل طابور القفل
+      // نفسه وتعلّق للأبد. أي كود جديد يستخدم db.tx يلفّه في dbContext.run.
       const ctx = dbContext.getStore();
       return withLock(async () => {
         await client.exec('begin');
@@ -162,6 +165,9 @@ function pgAdapter(pool: pg.Pool): Db {
       try { await client.query(sql); } finally { client.release(); }
     },
     async tx(fn) {
+      // تنبيه: لازم يُنادى داخل dbContext.run(...). من غير سياق، ctx بيبقى
+      // undefined فما بيتعلّمش inTx، والاستعلامات الداخلية تدخل طابور القفل
+      // نفسه وتعلّق للأبد. أي كود جديد يستخدم db.tx يلفّه في dbContext.run.
       const ctx = dbContext.getStore();
       const client = await pool.connect();
       try {
@@ -210,25 +216,48 @@ export async function closeDb(): Promise<void> {
   if (singleton) { await singleton.close(); singleton = null; }
 }
 
-/** الترحيلات تعمل بدور المالك (superuser) لأنها تنشئ الجداول والسياسات نفسها. */
+/**
+ * مفتاح القفل الاستشاري للترحيلات. رقم ثابت خاص بهذا المشروع؛ لا يتعارض
+ * مع أي قفل آخر لأنه لا أحد يستخدمه غيره.
+ */
+const MIGRATION_LOCK_KEY = 5176263;
+
+/**
+ * الترحيلات تعمل بدور المالك (superuser) لأنها تنشئ الجداول والسياسات نفسها.
+ *
+ * الترحيلات تُطبَّق تلقائيًا عند كل إقلاع للعملية (index.ts بينادي migrate()
+ * قبل listen)، فمفيش خطوة يدوية ولا أمر db:migrate في النشرة.
+ */
 export async function migrate(db: Db, dir = config.migrationsDir): Promise<string[]> {
   return dbContext.run({ profileId: null, asOwner: true }, () => migrateInner(db, dir));
 }
 
 async function migrateInner(db: Db, dir: string): Promise<string[]> {
-  await db.exec(`create table if not exists schema_migrations (version text primary key, applied_at timestamptz not null default now())`);
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  const applied: string[] = [];
-  const done = await db.query<{ version: string }>('select version from schema_migrations');
-  const seen = new Set(done.rows.map((r) => r.version));
-  for (const file of files) {
-    if (seen.has(file)) continue;
-    const sql = fs.readFileSync(path.join(dir, file), 'utf8');
-    await db.tx(async (tx) => {
+  // كل الترحيلات المعلّقة في معاملة واحدة، وأول أمر فيها هو القفل الاستشاري.
+  //
+  // ليه: لحظة تبديل النسخة على الاستضافة ممكن عمليتان تقلعان مع بعض على نفس
+  // القاعدة. من غير قفل، الاتنين يقرأوا قايمة الترحيلات في نفس اللحظة ويحاولوا
+  // يطبّقوا نفس الملف → التانية تفشل (أو أسوأ: تطبّق نص ترحيل). بالقفل، التانية
+  // تستنى عند أول سطر لحد ما الأولى تعمل commit، وبعدها تقرأ القايمة فتلاقي
+  // كل حاجة متطبقة وتخرج بقائمة فاضية.
+  //
+  // استخدمت pg_advisory_xact_lock مش pg_advisory_lock: القفل بيفتح تلقائيًا مع
+  // نهاية المعاملة (commit أو rollback)، فمستحيل يتسرّب لو العملية وقعت في النص،
+  // ومش محتاجين نتذكّر نفكّه في finally.
+  return db.tx(async (tx) => {
+    await tx.query('select pg_advisory_xact_lock($1)', [MIGRATION_LOCK_KEY]);
+    await tx.exec(`create table if not exists schema_migrations (version text primary key, applied_at timestamptz not null default now())`);
+    const done = await tx.query<{ version: string }>('select version from schema_migrations');
+    const seen = new Set(done.rows.map((r) => r.version));
+    const applied: string[] = [];
+    for (const file of files) {
+      if (seen.has(file)) continue;
+      const sql = fs.readFileSync(path.join(dir, file), 'utf8');
       await tx.exec(sql);
       await tx.query('insert into schema_migrations(version) values ($1)', [file]);
-    });
-    applied.push(file);
-  }
-  return applied;
+      applied.push(file);
+    }
+    return applied;
+  });
 }

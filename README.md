@@ -13,7 +13,7 @@
 ```bash
 npm install
 cp .env.example .env
-npm run db:migrate      # ينشئ الجداول والسياسات
+npm run db:migrate      # اختياري: الجداول والسياسات تُنشأ تلقائيًا عند npm start
 npm run db:seed         # بيانات تجريبية وهمية + بيانات الدخول
 npm start               # http://localhost:4000
 ```

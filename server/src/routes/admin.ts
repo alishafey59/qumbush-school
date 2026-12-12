@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
@@ -10,6 +10,7 @@ import { termResults } from '../results.js';
 import { dailyRoster, saveDaily } from '../daily.js';
 import { EGYPT_MOBILE, listPending, normalizePhone, queueAbsenceNotice, queueTermResults } from '../pending.js';
 import { todayInCairo } from '../time.js';
+import { buildBackup, restoreBackup, RESTORE_CONFIRM_WORD } from '../backup.js';
 import { getSettings, setSetting, DEFAULT_SETTINGS } from '../settings.js';
 import { notify, notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 
@@ -1066,6 +1067,43 @@ export function adminRoutes(db: Db): Router {
   }));
 
   // ---------------- الإعدادات ----------------
+  // ---------------- النسخة الاحتياطية ----------------
+  // الملف بيتولّد في الذاكرة وبيتسلّم للمدير في نفس الطلب: مش بيتخزن على
+  // السيرفر ولا في أي مكان عام. فيه بيانات الطلاب كلها، والشاشة بتقول كده.
+  r.get('/backup', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const settings = await getSettings(db);
+    const file = await buildBackup(db, settings.school_name);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const rows = Object.values(file.counts).reduce((a, b) => a + b, 0);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'backup.exported', entityType: 'backup',
+      details: { tables: Object.keys(file.tables).length, rows, files: file.files.length },
+      ip: (req as any).ip
+    });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="qumbush-backup-${stamp}.json"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(JSON.stringify(file));
+  }));
+
+  // الاسترجاع مدمّر: بيمسح بيانات المدرسة الحالية ويستبدلها ببيانات الملف،
+  // في معاملة واحدة. محتاج المدير + كلمة التأكيد، والملف نفسه في body.backup.
+  r.post('/backup/restore', express.json({ limit: '128mb' }), wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = req.body ?? {};
+    if (body.confirm !== RESTORE_CONFIRM_WORD) {
+      throw badRequest(`للاسترجاع اكتب كلمة «${RESTORE_CONFIRM_WORD}» في خانة التأكيد`);
+    }
+    const result = await restoreBackup(db, body.backup);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'backup.restored', entityType: 'backup',
+      details: { rows: result.totalRows, files: result.files }, ip: (req as any).ip
+    });
+    ok(res, result);
+  }));
+
   r.get('/settings', wrap(async (_req, res) => {
     const settings = await getSettings(db);
     ok(res, { settings, defaults: DEFAULT_SETTINGS });

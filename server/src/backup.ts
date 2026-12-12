@@ -1,0 +1,204 @@
+/**
+ * نسخة احتياطية كاملة لبيانات المدرسة، وملف واحد قابل للاسترجاع.
+ *
+ * الملف فيه **كل** الجداول + ملفات المدرسة المرفوعة (بايتاتها)، ومفيش فيه
+ * أي شيء عن الجلسات أو أسرار الدخول.
+ *
+ * أمان: الملف بيتولّد في الذاكرة ويتسلم للمدير في نفس الطلب — مش بيتكتب على
+ * قرص السيرفر ولا في أي مكان عام، وبيتسجل في سجل العمليات إنه اتنزّل (بدون
+ * محتواه). الاسترجاع عملية مدمّرة: بتمسح بيانات المدرسة الحالية وتستبدلها،
+ * فمحتاجة المدير + كلمة تأكيد، وبتنفّذ في معاملة واحدة (إما كلها أو ولا حاجة).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from './config.js';
+import { dbContext, type Db } from './db.js';
+import { badRequest } from './http.js';
+
+export const BACKUP_FORMAT = 'qumbush-backup';
+export const BACKUP_VERSION = 1;
+export const RESTORE_CONFIRM_WORD = 'استرجاع';
+
+/** جداول لا تُنقل: الترحيلات تُدار بالكود، والجلسات رموز مؤقتة لا بيانات مدرسة. */
+const SKIP_TABLES = new Set(['schema_migrations', 'sessions']);
+
+export interface BackupFileData {
+  storagePath: string;
+  base64: string;
+}
+
+export interface BackupFile {
+  format: string;
+  formatVersion: number;
+  exportedAt: string;
+  schoolName: string;
+  migrations: string[];
+  tables: Record<string, Record<string, unknown>[]>;
+  files: BackupFileData[];
+  counts: Record<string, number>;
+}
+
+async function tableNames(db: Db): Promise<string[]> {
+  const r = await db.query<{ name: string }>(
+    `select c.relname as name
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind = 'r'
+      order by c.relname`
+  );
+  return r.rows.map((x) => x.name).filter((n) => !SKIP_TABLES.has(n));
+}
+
+/** ترتيب الآباء قبل الأبناء حسب المفاتيح الأجنبية (حتى يعمل الإدخال لو ما قدرناش نوقف الفحص). */
+async function insertOrder(db: Db, tables: string[]): Promise<string[]> {
+  const fk = await db.query<{ child: string; parent: string }>(
+    `select c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent
+       from pg_constraint c
+       join pg_class t on t.oid = c.conrelid
+       join pg_namespace n on n.oid = t.relnamespace
+      where c.contype = 'f' and n.nspname = 'public' and c.conrelid <> c.confrelid`
+  );
+  const deps = new Map<string, Set<string>>();
+  for (const t of tables) deps.set(t, new Set());
+  for (const e of fk.rows) {
+    if (deps.has(e.child) && deps.has(e.parent)) deps.get(e.child)!.add(e.parent);
+  }
+  const out: string[] = [];
+  const placed = new Set<string>();
+  let guard = 0;
+  while (out.length < tables.length && guard++ < tables.length + 2) {
+    for (const t of tables) {
+      if (placed.has(t)) continue;
+      const ready = [...(deps.get(t) ?? [])].every((p) => placed.has(p) || p === t);
+      if (ready) { out.push(t); placed.add(t); }
+    }
+  }
+  for (const t of tables) if (!placed.has(t)) out.push(t);
+  return out;
+}
+
+export async function buildBackup(db: Db, schoolName: string): Promise<BackupFile> {
+  return dbContext.run({ profileId: null, asOwner: true }, async () => {
+    const tables = await tableNames(db);
+    const data: Record<string, Record<string, unknown>[]> = {};
+    const counts: Record<string, number> = {};
+    for (const t of tables) {
+      const r = await db.query(`select * from "${t}"`);
+      data[t] = r.rows as Record<string, unknown>[];
+      counts[t] = r.rows.length;
+    }
+    const mig = await db.query<{ version: string }>('select version from schema_migrations order by version');
+
+    // بايتات الملفات المرفوعة: بدونها النسخة ناقصة (الميتاداتا في القاعدة والباقي على القرص)
+    const files: BackupFileData[] = [];
+    const listed = new Set<string>();
+    for (const row of data.educational_files ?? []) {
+      const rel = String((row as any).storage_path ?? '');
+      if (!rel || listed.has(rel)) continue;
+      listed.add(rel);
+      const abs = path.resolve(config.storageDir, rel);
+      if (!abs.startsWith(path.resolve(config.storageDir)) || !fs.existsSync(abs)) continue;
+      files.push({ storagePath: rel, base64: fs.readFileSync(abs).toString('base64') });
+    }
+
+    return {
+      format: BACKUP_FORMAT,
+      formatVersion: BACKUP_VERSION,
+      exportedAt: new Date().toISOString(),
+      schoolName,
+      migrations: mig.rows.map((r) => r.version),
+      tables: data,
+      files,
+      counts
+    };
+  });
+}
+
+export interface RestoreResult {
+  tables: Record<string, number>;
+  files: number;
+  totalRows: number;
+}
+
+export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult> {
+  if (!payload || typeof payload !== 'object') throw badRequest('ملف النسخة الاحتياطية غير صالح');
+  if (payload.format !== BACKUP_FORMAT) throw badRequest('الملف ليس نسخة احتياطية من هذا النظام');
+  if (Number(payload.formatVersion) !== BACKUP_VERSION) throw badRequest('إصدار النسخة الاحتياطية غير مدعوم');
+  if (!payload.tables || typeof payload.tables !== 'object') throw badRequest('الملف لا يحتوي بيانات جداول');
+
+  return dbContext.run({ profileId: null, asOwner: true }, () =>
+    db.tx(async (tx) => {
+      const target = await tableNames(tx);
+      const targetSet = new Set(target);
+
+      const unknown = Object.keys(payload.tables).filter((t) => !targetSet.has(t));
+      if (unknown.length) {
+        throw badRequest(`النسخة فيها جداول غير موجودة في هذا الإصدار: ${unknown.join(', ')}`);
+      }
+
+      const applied = new Set((await tx.query<{ version: string }>('select version from schema_migrations')).rows.map((r) => r.version));
+      const missingMigrations = (payload.migrations ?? []).filter((v: string) => !applied.has(v));
+      if (missingMigrations.length) {
+        throw badRequest(`النسخة من إصدار أحدث من هذا الخادم (ترحيلات ناقصة: ${missingMigrations.join(', ')})`);
+      }
+
+      // إيقاف فحص المفاتيح الأجنبية داخل المعاملة لو الدور يسمح (مالك القاعدة).
+      // لو ما سمحش، الإدخال بيمشي بترتيب الآباء قبل الأبناء وهو كافي.
+      let replica = false;
+      try { await tx.exec(`set local session_replication_role = replica`); replica = true; } catch { replica = false; }
+
+      const order = replica ? target : await insertOrder(tx, target);
+      await tx.exec(`truncate table ${target.map((t) => `"${t}"`).join(', ')} restart identity cascade`);
+
+      const result: Record<string, number> = {};
+      let totalRows = 0;
+      for (const t of order) {
+        const rows = (payload.tables[t] ?? []) as Record<string, unknown>[];
+        result[t] = rows.length;
+        totalRows += rows.length;
+        if (!rows.length) continue;
+        // jsonb_populate_recordset بيحوّل كل صف لأنواع الأعمدة الحقيقية (jsonb،
+        // مصفوفات، تواريخ) بدل ما نبني VALUES بأيدينا ونغلط في نوع عمود.
+        const chunk = 200;
+        for (let i = 0; i < rows.length; i += chunk) {
+          const slice = rows.slice(i, i + chunk);
+          await tx.query(
+            `insert into "${t}" select * from jsonb_populate_recordset(null::"${t}", $1::jsonb)`,
+            [JSON.stringify(slice)]
+          );
+        }
+      }
+
+      // تسلسلات المعرفات: الصفوف دخلت بمعرّفاتها الأصلية، فالتسلسل لازم يتقدّم
+      // لآخر قيمة وإلا أول إدخال جديد يصطدم بمعرّف موجود (duplicate key).
+      const seqs = await tx.query<{ seq: string; tbl: string; col: string }>(
+        `select s.relname as seq, t.relname as tbl, a.attname as col
+           from pg_depend d
+           join pg_class s on s.oid = d.objid and s.relkind = 'S'
+           join pg_class t on t.oid = d.refobjid
+           join pg_attribute a on a.attrelid = t.oid and a.attnum = d.refobjsubid
+           join pg_namespace n on n.oid = t.relnamespace
+          where n.nspname = 'public' and d.deptype in ('a','i')`
+      );
+      for (const sq of seqs.rows) {
+        if (!targetSet.has(sq.tbl)) continue;
+        const m = Number((await tx.query(`select coalesce(max("${sq.col}"), 0)::bigint as m from "${sq.tbl}"`)).rows[0].m);
+        await tx.query(`select setval($1::regclass, $2::bigint, $3::boolean)`, [sq.seq, m > 0 ? m : 1, m > 0]);
+      }
+
+      // الملفات: تُكتب بعد نجاح الإدخال، داخل نفس المعاملة (لو فشل أي شيء ترجع القاعدة كما كانت)
+      let files = 0;
+      const root = path.resolve(config.storageDir);
+      for (const f of (payload.files ?? []) as BackupFileData[]) {
+        const rel = String(f?.storagePath ?? '');
+        if (!rel || rel.includes('/') || rel.includes('\\') || rel.includes('..')) continue;
+        const abs = path.resolve(root, rel);
+        if (!abs.startsWith(root)) continue;
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(abs, Buffer.from(String(f.base64 ?? ''), 'base64'));
+        files++;
+      }
+
+      return { tables: result, files, totalRows };
+    })
+  );
+}

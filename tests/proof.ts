@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getDb, migrate, dbContext } from '../server/src/db.js';
 import { createApp } from '../server/src/app.js';
+import { config } from '../server/src/config.js';
 import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +27,33 @@ function check(name: string, ok: boolean, detail = '') {
 const db = await getDb();
 await migrate(db);
 const app = await createApp(db);
+
+// ---- قفل الترحيلات (pg_advisory_xact_lock) ----
+// ليه: الخادم بيرحّل عند كل إقلاع، فلحظة تبديل النسخة ممكن عمليتان تقلعان مع
+// بعض على نفس القاعدة. القفل بيخلي التانية تستنى بدل ما تفشل.
+// ملاحظة نطاق: PGlite اتصال واحد، فالتزامن الحقيقي بين عمليتين لا يمكن إثباته
+// هنا. اللي بنثبته: القفل بيُؤخذ فعلًا جوه المعاملة، وبيُفتح مع نهايتها،
+// والترحيل المكرر المتزامن ما بيفشلش وما بيكرّرش التطبيق.
+{
+  const lockKey = 5176263;
+  // لازم dbContext.run حوالين db.tx: من غير سياق، استعلامات tx الداخلية بتدخل
+  // طابور القفل نفسه وتعلّق (شوف التعليق في db.ts).
+  const inside = await dbContext.run({ profileId: null, asOwner: true }, () => db.tx(async (tx) => {
+    await tx.query('select pg_advisory_xact_lock($1)', [lockKey]);
+    const r = await tx.query<{ n: number }>(`select count(*)::int as n from pg_locks where locktype = 'advisory' and objid = $1`, [lockKey]);
+    return r.rows[0].n;
+  }));
+  const after = await dbContext.run({ profileId: null, asOwner: true }, () =>
+    db.query<{ n: number }>(`select count(*)::int as n from pg_locks where locktype = 'advisory' and objid = $1`, [lockKey]));
+  const applied = await dbContext.run({ profileId: null, asOwner: true }, () =>
+    db.query<{ n: number }>(`select count(*)::int as n from schema_migrations`));
+  const [a, b] = await Promise.all([migrate(db), migrate(db)]);
+  check('قفل الترحيل يُؤخذ فعلًا داخل المعاملة (شاهد: عدد الأقفال > 0)', inside > 0, String(inside));
+  check('القفل يُفتح تلقائيًا بعد commit — لا يتسرّب', Number(after.rows[0].n) === 0, String(after.rows[0].n));
+  check('الترحيلات مطبقة على قاعدة نظيفة (شاهد > 0)', Number(applied.rows[0].n) > 0, String(applied.rows[0].n));
+  check('ترحيلان متزامنان لا يفشلان ولا يطبّقان شيئًا مرتين', a.length === 0 && b.length === 0, `${a.length},${b.length}`);
+}
+
 const server = app.listen(0);
 await new Promise((r) => server.once('listening', r));
 const port = (server.address() as AddressInfo).port;
@@ -856,6 +884,61 @@ check('تجهيز رسائل النتيجة يعمل', prepared.status === 200 &
   JSON.stringify(prepared.body?.error ?? ''));
 const resultMsgs = (await q(`select count(*)::int as n from pending_notifications where kind='term_result'`)).rows[0].n;
 check('رسائل النتيجة اتجهّزت (control > 0)', resultMsgs > 0, `عدد=${resultMsgs}`);
+
+// ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
+// القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
+const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
+const gradesBefore = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const attendanceBefore = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
+const filesOnDiskBefore = fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir).sort() : [];
+const dump = await admin('GET', '/admin/backup');
+const backup = dump.body;
+check('المدير ينزّل نسخة احتياطية = 200 وملف من هذا النظام',
+  dump.status === 200 && backup?.format === 'qumbush-backup', JSON.stringify(backup?.error ?? dump.status));
+const tableCount = backup?.tables ? Object.keys(backup.tables).length : 0;
+check('النسخة فيها جداول المدرسة (control > 20)', tableCount > 20, String(tableCount));
+check('عدد الطلاب في النسخة = عددهم في القاعدة (control > 0)',
+  studentsBefore > 0 && backup?.counts?.students === studentsBefore, `${backup?.counts?.students} vs ${studentsBefore}`);
+check('النسخة فيها الدرجات والحضور (control > 0)',
+  gradesBefore > 0 && backup?.counts?.grades === gradesBefore && attendanceBefore > 0 && backup?.counts?.attendance === attendanceBefore,
+  `درجات ${backup?.counts?.grades}/${gradesBefore} حضور ${backup?.counts?.attendance}/${attendanceBefore}`);
+check('النسخة فيها بايتات الملفات المرفوعة (control > 0)', Array.isArray(backup?.files) && backup.files.length > 0, String(backup?.files?.length));
+check('ملف النسخة مش بيتكتب على قرص السيرفر',
+  JSON.stringify(fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir).sort() : []) === JSON.stringify(filesOnDiskBefore));
+check('المدرس ممنوع من النسخة = 403', (await teacher('GET', '/admin/backup')).status === 403);
+check('الطالب ممنوع من النسخة = 403', (await studentA2('GET', '/admin/backup')).status === 403);
+
+// مسح فعلي لبيانات حقيقية + تعديل بيانات، وبعدين استرجاع
+await q(`delete from grades`);
+await q(`delete from attendance`);
+await q(`delete from pending_notifications`);
+await q(`update students set guardian_phone = '01000000000' where id = $1`, [absentStudent]);
+const wipedGrades = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+check('المسح قبل الاسترجاع نجح (شاهد: صفر درجات)', wipedGrades === 0, String(wipedGrades));
+
+const noConfirm = await admin('POST', '/admin/backup/restore', { backup });
+check('استرجاع بلا كلمة التأكيد مرفوض = 400', noConfirm.status === 400, JSON.stringify(noConfirm.body?.error ?? {}));
+check('والبيانات ما اتلمستش (لسه ممسوحة)', (await q(`select count(*)::int as n from grades`)).rows[0].n === 0);
+const wrongFormat = await admin('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup: { format: 'not-ours', tables: {} } });
+check('ملف من نظام تاني مرفوض = 400', wrongFormat.status === 400, JSON.stringify(wrongFormat.body?.error ?? {}));
+check('الاسترجاع ممنوع على المدرس = 403',
+  (await teacher('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup })).status === 403);
+
+const restored = await admin('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup });
+check('الاسترجاع نجح', restored.status === 200, JSON.stringify(restored.body?.error ?? ''));
+const studentsAfter = (await q(`select count(*)::int as n from students`)).rows[0].n;
+const gradesAfter = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const attendanceAfter = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
+check('عدد الطلاب رجع زي ما كان بالظبط', studentsAfter === studentsBefore && studentsAfter > 0, `${studentsAfter} vs ${studentsBefore}`);
+check('عدد الدرجات رجع زي ما كان بالظبط', gradesAfter === gradesBefore && gradesAfter > 0, `${gradesAfter} vs ${gradesBefore}`);
+check('عدد الحضور رجع زي ما كان بالظبط', attendanceAfter === attendanceBefore && attendanceAfter > 0, `${attendanceAfter} vs ${attendanceBefore}`);
+const phoneAfter = (await q(`select guardian_phone from students where id = $1`, [absentStudent])).rows[0]?.guardian_phone;
+check('تعديل اتعمل بعد النسخة رجع لأصله', phoneAfter === '01234567890', String(phoneAfter));
+const filesAfter = fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir) : [];
+check('ملفات المدرسة رجعت على القرص', filesAfter.length >= filesOnDiskBefore.length && filesOnDiskBefore.length > 0,
+  `${filesAfter.length} vs ${filesOnDiskBefore.length}`);
+const backupAudit = Number((await q(`select count(*)::int as n from audit_logs where action in ('backup.exported','backup.restored')`)).rows[0].n);
+check('التنزيل والاسترجاع مسجّلين في سجل العمليات (control > 0)', backupAudit > 0, String(backupAudit));
 
 server.close();
 await db.close();

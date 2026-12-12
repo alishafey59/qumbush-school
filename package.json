@@ -14,7 +14,9 @@
     "typecheck": "tsc --noEmit",
     "test": "PGLITE_DIR=./data/test-pgdata STORAGE_DIR=./data/test-uploads tsx tests/proof.ts",
     "pretest": "PGLITE_DIR=./data/test-pgdata STORAGE_DIR=./data/test-uploads tsx scripts/seed.ts --reset",
-    "check:secrets": "node scripts/check-secrets.mjs"
+    "check:secrets": "node scripts/check-release.mjs",
+    "prebuild": "node scripts/check-release.mjs",
+    "check:release": "node scripts/check-release.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",

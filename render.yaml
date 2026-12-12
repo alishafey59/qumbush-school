@@ -1,0 +1,33 @@
+# إعداد خدمة Render الفعلي (مطابق للخدمة الشغالة: srv-dcei32ivcj2c73cb2600)
+# ملاحظة: الخدمة الحالية اتعملت عن طريق Render API بنفس القيم دي،
+# والملف ده للتوثيق وإعادة الإنشاء لو احتجنا.
+services:
+  - type: web
+    name: qumbush-school
+    runtime: docker
+    plan: free
+    region: frankfurt
+    repo: https://github.com/alishafey59/qumbush-school
+    branch: main
+    dockerfilePath: ./Dockerfile
+    # مفيش dockerCommand: الصورة بتستخدم CMD من الـDockerfile = npm start
+    autoDeploy: true
+    envVars:
+      - key: DB_MODE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false          # سر: يُضبط في لوحة Render، مش في الملف
+      - key: DATABASE_SSL
+        value: "true"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: STORAGE_DIR
+        value: /tmp/uploads
+      - key: SCHOOL_NAME
+        value: مدرسة قمبش الثانوية المشتركة
