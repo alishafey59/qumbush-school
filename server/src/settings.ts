@@ -2,6 +2,8 @@ import type { Db } from './db.js';
 
 export const DEFAULT_SETTINGS = {
   school_name: 'مدرسة قمبش الثانوية المشتركة',
+  school_address: '',
+  school_phone: '',
   absence_threshold: 5,
   pass_mark: 50,
   max_upload_mb: 5,

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
@@ -8,6 +8,7 @@ import { teacherAssignments, teacherCanAccessClass, teacherCanAccessClassSubject
 import { notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 import { nowInCairo, todayInCairo } from '../time.js';
 import { dailyRoster, saveDaily } from '../daily.js';
+import { parseWorkbook, applyImport, buildTemplate, type ImportPreview } from '../grade-import.js';
 import { clientIp } from '../client-ip.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -291,6 +292,80 @@ export function teacherRoutes(db: Db): Router {
         guardian_name: (byStudent.get(r.id) as any)?.guardian_name ?? null
       }))
     });
+  }));
+
+  // ---------- استيراد درجات الامتحان من إكسل ----------
+  // قالب جاهز: الأعمدة الصح والطلاب معبّين، فالمدرس بيكمّل أرقام بس.
+  r.get('/exams/:examId/grades/template', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const exam = await assertExamAccess(db, user, req.params.examId);
+    const students = await db.query(
+      `select s.student_code, p.full_name
+         from enrollments e join students s on s.id = e.student_id and s.status = 'active'
+         join profiles p on p.id = s.profile_id
+        where e.class_id = $1 and e.status = 'active'
+        order by ar_normalize(p.full_name), s.student_code`,
+      [exam.class_id]
+    );
+    const buf = buildTemplate(students.rows as any);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="grades-${exam.id}.xlsx"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(buf);
+  }));
+
+  // المعاينة أولًا (dryRun)، وبعدها الكتابة كلها في معاملة واحدة.
+  r.post('/exams/:examId/grades/import', express.json({ limit: '12mb' }), wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const exam = await assertExamAccess(db, user, req.params.examId);
+    const body = z.object({
+      fileBase64: z.string().min(1),
+      dryRun: z.boolean().optional().default(true)
+    }).safeParse(req.body ?? {});
+    if (!body.success) throw badRequest('الملف مطلوب');
+
+    const buf = Buffer.from(body.data.fileBase64, 'base64');
+    if (!buf.length) throw badRequest('الملف فارغ');
+    if (buf.length > 8 * 1024 * 1024) throw badRequest('حجم الملف أكبر من ٨ ميجابايت');
+
+    const students = await db.query(
+      `select s.id as student_id, s.student_code, p.full_name
+         from enrollments e join students s on s.id = e.student_id and s.status = 'active'
+         join profiles p on p.id = s.profile_id
+        where e.class_id = $1 and e.status = 'active'`,
+      [exam.class_id]
+    );
+    const { parsed, errors } = parseWorkbook(buf, students.rows as any, Number(exam.max_score));
+
+    const existing = await db.query(`select student_id from grades where exam_id = $1`, [exam.id]);
+    const have = new Set(existing.rows.map((r: any) => r.student_id));
+    const willUpdate = parsed.filter((r) => !r.empty && have.has(r.studentId)).length;
+    const willCreate = parsed.filter((r) => !r.empty && !have.has(r.studentId)).length;
+    const preview: ImportPreview = {
+      totalRows: parsed.length + errors.length,
+      valid: parsed.length - parsed.filter((r) => r.empty).length,
+      errors,
+      create: willCreate,
+      update: willUpdate,
+      absent: parsed.filter((r) => r.absent).length,
+      untouched: parsed.filter((r) => r.empty).length
+    };
+
+    if (errors.length) {
+      // صفر كتابة لو فيه أي خطأ — والخطأ بالاسم ورقم الصف
+      ok(res, { preview, written: false });
+      return;
+    }
+    if (body.data.dryRun) {
+      ok(res, { preview, written: false });
+      return;
+    }
+    const result = await applyImport(db, exam.id, parsed, user.id);
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'teacher', action: 'grades.imported', entityType: 'exam', entityId: exam.id,
+      ip: clientIp(req), details: { ...result, rows: preview.totalRows }
+    });
+    ok(res, { preview, written: true, result });
   }));
 
   // طلب تصحيح درجة **منشورة**: المدرس ما بيعدّلهاش مباشرة، بيطلب والمدير يعتمد.

@@ -126,7 +126,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
 
   return (
     <div className="min-h-screen flex">
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{sidebar}</aside>
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen print:hidden">{sidebar}</aside>
 
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
@@ -136,7 +136,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 border-b border-line/70 bg-paper/90 backdrop-blur">
+        <header className="sticky top-0 z-30 border-b border-line/70 bg-paper/90 backdrop-blur print:hidden">
           <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
             <button className="lg:hidden rounded-lg p-2 text-ink/60 hover:bg-white" onClick={() => setOpen(true)} aria-label="القائمة">
               <IconMenu size={20} />
@@ -171,7 +171,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
 
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 pb-24 lg:pb-10">{children}</main>
 
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-line bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-line bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)] print:hidden">
           <div className="flex">
             {items.slice(0, 4).map((it) => (
               <NavLink key={it.to} to={it.to} end={it.end}

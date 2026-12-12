@@ -35,6 +35,22 @@ export interface StudentResult {
   grade: string;
 }
 
+/**
+ * ترتيب طالب داخل فصله. ما بنحسبش ترتيب لو أي مادة عند أي طالب غير نهائية:
+ * ترتيب غلط على ورقة رسمية أسوأ من مفيش ترتيب. المتساوون بياخدوا نفس الترتيب.
+ */
+export function rankOf(
+  students: { student_id: string; percent: number | null; subjects: { final: boolean }[] }[],
+  studentId: string
+): { available: boolean; rank: number | null; size: number } {
+  const available = students.length > 0 && students.every((st) => st.subjects.every((x) => x.final));
+  if (!available) return { available: false, rank: null, size: students.length };
+  const me = students.find((st) => st.student_id === studentId);
+  if (!me || me.percent == null) return { available: true, rank: null, size: students.length };
+  const better = students.filter((st) => (st.percent ?? -1) > (me.percent ?? -1)).length;
+  return { available: true, rank: better + 1, size: students.length };
+}
+
 function gradeFor(percent: number | null, s: Record<string, any>): string {
   if (percent == null) return 'غير مكتمل';
   const pass = Number(s.pass_mark ?? 50);

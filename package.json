@@ -25,6 +25,7 @@
     "dotenv": "^18.0.10",
     "express": "^4.22.3",
     "pg": "^8.23.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.6.7"
   },
   "devDependencies": {

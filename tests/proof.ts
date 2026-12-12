@@ -16,6 +16,8 @@ import { config } from '../server/src/config.js';
 import { todayInCairo } from '../server/src/time.js';
 import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import { notify } from '../server/src/notify.js';
+import { rankOf } from '../server/src/results.js';
+import * as XLSX from 'xlsx';
 import { clientIp, isTrustedProxy } from '../server/src/client-ip.js';
 import type { AddressInfo } from 'node:net';
 
@@ -1116,10 +1118,143 @@ check('والتحذير بيسمّي الطالب الآخر',
   String((dupAgain.body?.data?.warnings ?? [''])[0]).includes('طالب برقم مكرر'),
   String((dupAgain.body?.data?.warnings ?? [''])[0]));
 
+
+
+// ---------- 48) استيراد درجات من إكسل ----------
+const impExam = (await q(
+  `select e.id, e.max_score::float8 as max_score, e.class_id,
+          (select count(*)::int from enrollments en where en.class_id = e.class_id and en.status='active') as n
+     from exams e
+     join teachers t on t.id = e.teacher_id join profiles p on p.id = t.profile_id
+    where p.username = 't.salah' order by e.created_at desc limit 1`)).rows[0];
+check('شاهد: امتحان للمدرس وفيه طلاب', !!impExam?.id && impExam.n > 0, JSON.stringify(impExam ?? {}));
+const impStudents = (await q(
+  `select s.id, s.student_code, p.full_name from enrollments e
+     join students s on s.id = e.student_id and s.status='active'
+     join profiles p on p.id = s.profile_id
+    where e.class_id = $1 and e.status='active' order by s.student_code`, [impExam.class_id])).rows;
+
+const mkXlsx = (rows: Record<string, unknown>[]) => {
+  const ws = XLSX.utils.json_to_sheet(rows, { header: ['كود الطالب', 'اسم الطالب', 'الدرجة', 'ملاحظة'] });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'الدرجات');
+  return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })).toString('base64');
+};
+
+// القالب
+const tplRes = await fetch(`${BASE}/teacher/exams/${impExam.id}/grades/template`, { headers: { cookie: teacher.cookie() } });
+const tplBuf = Buffer.from(await tplRes.arrayBuffer());
+const tplWb = XLSX.read(tplBuf, { type: 'buffer' });
+const tplRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(tplWb.Sheets[tplWb.SheetNames[0]], { defval: '' });
+check('القالب بيتنزّل كملف إكسل (xlsx)', tplRes.status === 200 && tplBuf.subarray(0, 2).toString() === 'PK', `${tplRes.status}`);
+check('القالب معبّى بطلاب الفصل (control > 0)', tplRows.length === impExam.n, `${tplRows.length} vs ${impExam.n}`);
+check('القالب فيه الأعمدة الصح بس',
+  JSON.stringify(Object.keys(tplRows[0] ?? {})) === JSON.stringify(['كود الطالب', 'اسم الطالب', 'الدرجة', 'ملاحظة']),
+  JSON.stringify(Object.keys(tplRows[0] ?? {})));
+
+// معاينة سليمة: صفر كتابة
+const impGradesBefore = (await q(`select count(*)::int as n from grades where exam_id=$1`, [impExam.id])).rows[0].n;
+const goodRows = impStudents.map((st: any, i: number) => ({
+  'كود الطالب': st.student_code, 'اسم الطالب': st.full_name,
+  'الدرجة': i === 0 ? '١٧٫٥' : (i === 1 ? 'غ' : ''), 'ملاحظة': ''
+}));
+const dry = await teacher('POST', `/teacher/exams/${impExam.id}/grades/import`, { fileBase64: mkXlsx(goodRows), dryRun: true });
+const dryPrev = dry.body?.data?.preview;
+check('المعاينة بترجّع أعداد صحيحة (سليم = اللي فيه قيمة، منهم غياب)',
+  dry.status === 200 && dryPrev?.valid === 2 && dryPrev?.absent === 1 && dryPrev?.untouched === impExam.n - 2 &&
+  dryPrev?.errors?.length === 0,
+  JSON.stringify(dryPrev ?? {}).slice(0, 160));
+check('المعاينة ما كتبتش حاجة (control: نفس عدد الدرجات)',
+  (await q(`select count(*)::int as n from grades where exam_id=$1`, [impExam.id])).rows[0].n === impGradesBefore);
+
+// ملف فيه خطأ: صفر كتابة + الخطأ بالصف والكود
+const badRows = [
+  { 'كود الطالب': impStudents[0].student_code, 'اسم الطالب': impStudents[0].full_name, 'الدرجة': '12', 'ملاحظة': '' },
+  { 'كود الطالب': 'QMB-NOPE-000', 'اسم الطالب': 'مش موجود', 'الدرجة': '10', 'ملاحظة': '' },
+  { 'كود الطالب': impStudents[1].student_code, 'اسم الطالب': impStudents[1].full_name, 'الدرجة': String(impExam.max_score + 50), 'ملاحظة': '' }
+];
+const bad = await teacher('POST', `/teacher/exams/${impExam.id}/grades/import`, { fileBase64: mkXlsx(badRows), dryRun: false });
+const badErrors = bad.body?.data?.preview?.errors ?? [];
+check('ملف فيه أخطاء: مفيش كتابة خالص', bad.status === 200 && bad.body?.data?.written === false, JSON.stringify(bad.body?.data?.written));
+check('وفيه خطأين متسمّين بالصف والكود', badErrors.length === 2 && badErrors.some((e: any) => e.code === 'QMB-NOPE-000') &&
+  badErrors.some((e: any) => String(e.reason).includes('النهاية العظمى')), JSON.stringify(badErrors).slice(0, 200));
+check('والصف السليم في نفس الملف ما اتكتبش (مفيش نصف استيراد)',
+  (await q(`select count(*)::int as n from grades where exam_id=$1`, [impExam.id])).rows[0].n === impGradesBefore);
+
+// كتابة فعلية
+const real = await teacher('POST', `/teacher/exams/${impExam.id}/grades/import`, { fileBase64: mkXlsx(goodRows), dryRun: false });
+check('الاستيراد الفعلي بينجح', real.status === 200 && real.body?.data?.written === true, JSON.stringify(real.body?.error ?? {}));
+const savedScore = (await q(
+  `select score::float8 as score, review_note from grades where exam_id=$1 and student_id=$2`, [impExam.id, impStudents[0].id])).rows[0];
+check('الرقم العربي «١٧٫٥» اتحوّل لـ17.5', savedScore?.score === 17.5, JSON.stringify(savedScore ?? {}));
+const impAbsentRow = (await q(
+  `select score, review_note from grades where exam_id=$1 and student_id=$2`, [impExam.id, impStudents[1].id])).rows[0];
+check('«غ» بقت غياب مش صفر', impAbsentRow?.score === null && impAbsentRow?.review_note === 'غائب', JSON.stringify(impAbsentRow ?? {}));
+const untouchedRow = (await q(
+  `select count(*)::int as n from grades where exam_id=$1 and student_id=$2`, [impExam.id, impStudents[2]?.id ?? impStudents[0].id])).rows[0].n;
+check('الخانة الفاضية ما اكتبتش صفر', untouchedRow === 0, String(untouchedRow));
+
+// رفع تاني = تحديث مش تكرار
+const again = await teacher('POST', `/teacher/exams/${impExam.id}/grades/import`, { fileBase64: mkXlsx(goodRows), dryRun: false });
+check('رفع نفس الملف تاني = تحديث (مفيش صفوف مكررة)',
+  again.body?.data?.result?.created === 0 && again.body?.data?.result?.updated > 0,
+  JSON.stringify(again.body?.data?.result ?? {}));
+check('وعدد الدرجات ما اتضاعفش',
+  (await q(`select count(*)::int as n from grades where exam_id=$1`, [impExam.id])).rows[0].n <= impExam.n,
+  String((await q(`select count(*)::int as n from grades where exam_id=$1`, [impExam.id])).rows[0].n));
+
+// ملف بأعمدة غلط
+const wrongCols = await teacher('POST', `/teacher/exams/${impExam.id}/grades/import`, {
+  fileBase64: mkXlsx([{ 'كود': impStudents[0].student_code, 'درجة': '10' }]), dryRun: true
+});
+check('أعمدة مش معروفة = رفض الملف برسالة تسمّيها',
+  wrongCols.status === 400 && String(wrongCols.body?.error?.message ?? '').includes('كود الطالب'),
+  JSON.stringify(wrongCols.body?.error ?? {}));
+check('المدرس التاني ما يستوردش لامتحان غيره = 403/404',
+  [403, 404].includes((await sciTeacher('POST', `/teacher/exams/${impExam.id}/grades/import`, { fileBase64: mkXlsx(goodRows), dryRun: true })).status));
+
+// ---------- 46) ورقة النتيجة: ترتيب وطباعة ---------- ----------
+const cardClass = (await q(`select e.class_id, count(*)::int as n from enrollments e where e.status='active' group by 1 order by n desc limit 1`)).rows[0];
+const cardStudent = (await q(`select student_id from enrollments where class_id=$1 and status='active' limit 1`, [cardClass.class_id])).rows[0].student_id;
+const card = await admin('GET', `/admin/results/${cardStudent}`);
+const cardData = card.body?.data;
+check('ورقة النتيجة بترجّع بيانات الفصل والسنة والترم', card.status === 200 && !!cardData?.class?.name && !!cardData?.term?.name,
+  JSON.stringify({ cls: cardData?.class ?? null, term: cardData?.term ?? null }).slice(0, 160));
+check('وفيها تاريخ طباعة', !!cardData?.printedAt, String(cardData?.printedAt ?? ''));
+// ترويسة المدرسة: اللي المدير كتبه في الإعدادات هو اللي يتطبع، مش اسم محفور في الكود
+const hdrBefore = cardData?.school ?? {};
+check('ترويسة الورقة جايه من الإعدادات وفيها اسم المدرسة (control: مش فاضي)',
+  typeof hdrBefore.name === 'string' && hdrBefore.name.trim().length > 0, JSON.stringify(hdrBefore));
+await admin('PATCH', '/admin/settings', { school_address: 'قمبش — مركز ملوي، المنيا', school_phone: '086 123 4567' });
+const hdrAfter = (await admin('GET', `/admin/results/${cardStudent}`)).body?.data?.school ?? {};
+check('العنوان والتليفون اللي اتكتبوا في الإعدادات بيوصلوا للورقة',
+  hdrAfter.address === 'قمبش — مركز ملوي، المنيا' && hdrAfter.phone === '086 123 4567', JSON.stringify(hdrAfter));
+const printHdr = (await admin('GET', `/admin/results/print?classId=${cardClass.class_id}`)).body?.data?.school ?? {};
+check('ونفس الترويسة في طباعة الفصل كله (مش في ورقة الطالب بس)',
+  printHdr.address === hdrAfter.address && printHdr.phone === hdrAfter.phone && printHdr.name === hdrAfter.name, JSON.stringify(printHdr));
+const allFinal = (cardData?.student?.subjects ?? []).every((x: any) => x.final);
+if (allFinal) {
+  check('النتائج نهائية: الترتيب متاح ورقمه معقول',
+    cardData?.rankAvailable === true && Number(cardData?.rank) >= 1 && Number(cardData?.rank) <= Number(cardData?.classSize),
+    `rank=${cardData?.rank} size=${cardData?.classSize}`);
+} else {
+  check('فيه مواد غير نهائية: الترتيب مش بيتحسب ومفيش رقم غلط',
+    cardData?.rankAvailable === false && cardData?.rank === null, JSON.stringify({ a: cardData?.rankAvailable, r: cardData?.rank }));
+}
+const printAll = await admin('GET', `/admin/results/print?classId=${cardClass.class_id}`);
+const printRows = printAll.body?.data?.students ?? [];
+check('طباعة الفصل بترجّع ورقة لكل طالب (control > 0)', printAll.status === 200 && printRows.length > 0,
+  `${printRows.length} vs ${cardClass.n}`);
+check('كل ورقة فيها المواد والمجموع', printRows.every((st: any) => Array.isArray(st.subjects) && st.subjects.length > 0 && typeof st.total_obtained === 'number'));
+check('وكل ورقة بتحمل ترتيبها أو «مش متاح»', printRows.every((st: any) => (printAll.body?.data?.rankAvailable ? Number(st.rank) >= 1 : st.rank === null)),
+  String(printAll.body?.data?.rankAvailable));
+check('الطالب لا يفتح ورقة نتيجة طالب آخر من مسار المدير = 403',
+  (await studentA2('GET', `/admin/results/${cardStudent}`)).status === 403);
+
 // ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
 // القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
 const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
-const gradesBefore = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const sheetGradesBefore = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 const attendanceBefore = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
 const filesOnDiskBefore = fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir).sort() : [];
 const dump = await admin('GET', '/admin/backup');
@@ -1131,8 +1266,8 @@ check('النسخة فيها جداول المدرسة (control > 20)', tableCou
 check('عدد الطلاب في النسخة = عددهم في القاعدة (control > 0)',
   studentsBefore > 0 && backup?.counts?.students === studentsBefore, `${backup?.counts?.students} vs ${studentsBefore}`);
 check('النسخة فيها الدرجات والحضور (control > 0)',
-  gradesBefore > 0 && backup?.counts?.grades === gradesBefore && attendanceBefore > 0 && backup?.counts?.attendance === attendanceBefore,
-  `درجات ${backup?.counts?.grades}/${gradesBefore} حضور ${backup?.counts?.attendance}/${attendanceBefore}`);
+  sheetGradesBefore > 0 && backup?.counts?.grades === sheetGradesBefore && attendanceBefore > 0 && backup?.counts?.attendance === attendanceBefore,
+  `درجات ${backup?.counts?.grades}/${sheetGradesBefore} حضور ${backup?.counts?.attendance}/${attendanceBefore}`);
 check('النسخة فيها بايتات الملفات المرفوعة (control > 0)', Array.isArray(backup?.files) && backup.files.length > 0, String(backup?.files?.length));
 const exportedProfiles = (backup?.tables?.profiles ?? []) as any[];
 const exportedCodes = (backup?.tables?.student_codes ?? []) as any[];
@@ -1188,7 +1323,7 @@ const studentsAfter = (await q(`select count(*)::int as n from students`)).rows[
 const gradesAfter = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 const attendanceAfter = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
 check('عدد الطلاب رجع زي ما كان بالظبط', studentsAfter === studentsBefore && studentsAfter > 0, `${studentsAfter} vs ${studentsBefore}`);
-check('عدد الدرجات رجع زي ما كان بالظبط', gradesAfter === gradesBefore && gradesAfter > 0, `${gradesAfter} vs ${gradesBefore}`);
+check('عدد الدرجات رجع زي ما كان بالظبط', gradesAfter === sheetGradesBefore && gradesAfter > 0, `${gradesAfter} vs ${sheetGradesBefore}`);
 check('عدد الحضور رجع زي ما كان بالظبط', attendanceAfter === attendanceBefore && attendanceAfter > 0, `${attendanceAfter} vs ${attendanceBefore}`);
 const phoneAfter = (await q(`select guardian_phone from students where id = $1`, [absentStudent])).rows[0]?.guardian_phone;
 check('تعديل اتعمل بعد النسخة رجع لأصله', phoneAfter === '01234567890', String(phoneAfter));
@@ -1376,6 +1511,18 @@ check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
   clientIp(fakeReq('2606:4700:10::1', { 'cf-connecting-ip': '203.0.113.10' })) === '203.0.113.10');
 check('ونفس الحاجة مع TRUST_PROXY=1: XFF لسه مش مؤثر',
   (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); delete process.env.TRUST_PROXY; return v; })() === '41.33.10.7');
+
+// ---------- 47) حساب الترتيب نفسه (دالة نقية) ----------
+const mkRank = (id: string, pct: number | null, final = true) => ({ student_id: id, percent: pct, subjects: [{ final }] });
+const three = [mkRank('a', 91), mkRank('b', 78), mkRank('c', 78), mkRank('d', 60)];
+check('الأعلى درجة ترتيبه ١', rankOf(three, 'a').rank === 1, String(rankOf(three, 'a').rank));
+check('المتساويان بياخدوا نفس الترتيب (٢ و٢)', rankOf(three, 'b').rank === 2 && rankOf(three, 'c').rank === 2,
+  `${rankOf(three, 'b').rank}/${rankOf(three, 'c').rank}`);
+check('اللي بعدهم ترتيبه ٤ مش ٣ (التساوي بياخد مكانين)', rankOf(three, 'd').rank === 4, String(rankOf(three, 'd').rank));
+check('لو مادة واحدة غير نهائية: مفيش ترتيب خالص',
+  rankOf([mkRank('a', 90), mkRank('b', 80, false)], 'a').available === false && rankOf([mkRank('a', 90), mkRank('b', 80, false)], 'a').rank === null);
+check('ومع كل النتائج نهائية: الترتيب متاح', rankOf(three, 'a').available === true);
+check('طالب بنسبة null ما بياخدش ترتيب كاذب', rankOf([mkRank('a', null), mkRank('b', 70)], 'a').rank === null);
 
 server.close();
 await db.close();

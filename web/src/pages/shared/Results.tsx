@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useMemo, useState } from 'react';
 import { Layout } from '../../components/Layout';
 import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Badge, Select } from '../../components/ui';
@@ -129,6 +130,9 @@ export default function ResultsPage() {
               action={
                 <div className="w-48">
                   <Select value={classId} onChange={setClassId} options={classOptions} ariaLabel="الفصل" />
+              <Link to={`/admin/results/print?classId=${classId}`} className="btn-ghost !px-3 !py-2 !text-xs whitespace-nowrap">
+                طباعة نتائج الفصل
+              </Link>
                 </div>
               }
             />
@@ -146,7 +150,10 @@ export default function ResultsPage() {
                         <div className="text-sm font-extrabold">{s.full_name}</div>
                         <div className="text-[11px] text-ink/40" dir="ltr">{s.student_code}</div>
                       </div>
-                      <Badge tone={gradeTone(s.grade)}>{s.grade}</Badge>
+                      <div className="flex items-center gap-2">
+                        <Badge tone={gradeTone(s.grade)}>{s.grade}</Badge>
+                        <Link to={`/admin/results/${s.student_id}/print`} className="btn-ghost !px-2.5 !py-1.5 text-[11px]">ورقة النتيجة</Link>
+                      </div>
                     </div>
                     <ResultTable student={s} />
                   </Card>

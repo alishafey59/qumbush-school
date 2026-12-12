@@ -19,6 +19,8 @@ import ResultsPage from './pages/shared/Results';
 import NotificationsPage from './pages/shared/NotificationsPage';
 import AdminGradeChanges from './pages/admin/GradeChanges';
 import ExamSeating from './pages/admin/ExamSeating';
+import ClassResultsPrint from './pages/admin/ClassResultsPrint';
+import ResultCard from './pages/shared/ResultCard';
 import DailyRegister from './pages/shared/DailyRegister';
 import AdminNotifications from './pages/admin/Notifications';
 import StudentDashboard from './pages/student/Dashboard';
@@ -90,6 +92,8 @@ export default function App() {
 
       <Route path="/notifications" element={<Guard role={user?.role ?? 'student'}><NotificationsPage /></Guard>} />
       <Route path="/results" element={<Guard role={user?.role ?? 'student'}><ResultsPage /></Guard>} />
+      <Route path="/admin/results/print" element={<Guard role="admin"><ClassResultsPrint /></Guard>} />
+      <Route path="/admin/results/:studentId/print" element={<Guard role="admin"><ResultCard /></Guard>} />
       <Route path="/messages" element={<Guard role={user?.role ?? 'student'}><MessagesPage /></Guard>} />
 
       <Route path="*" element={<NotFound />} />

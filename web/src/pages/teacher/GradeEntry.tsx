@@ -25,6 +25,11 @@ export default function GradeEntry() {
   const [reqReason, setReqReason] = useState('');
   const [reqErr, setReqErr] = useState('');
   const [reqBusy, setReqBusy] = useState(false);
+  const [impBusy, setImpBusy] = useState(false);
+  const [impPreview, setImpPreview] = useState<any>(null);
+  const [impFile, setImpFile] = useState<File | null>(null);
+  const [impErr, setImpErr] = useState('');
+  const [impDone, setImpDone] = useState('');
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
   const firstInput = useRef<HTMLInputElement>(null);
 
@@ -90,6 +95,55 @@ export default function GradeEntry() {
   if (!data) return <Layout title="إدخال الدرجات"><Spinner /></Layout>;
 
   const status = data.students.find((s) => s.status)?.status ?? 'draft';
+
+  const downloadTemplate = async () => {
+    setImpErr('');
+    try {
+      const res = await fetch(`/api/teacher/exams/${examId}/grades/template`, { credentials: 'same-origin' });
+      if (!res.ok) { const j: any = await res.json().catch(() => null); throw new Error(j?.error?.message ?? 'تعذّر تنزيل القالب'); }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `قالب-درجات-${examId.slice(0, 8)}.xlsx`; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) { setImpErr(e.message ?? 'تعذّر التنزيل'); }
+  };
+
+  const readBase64 = (f: File) => new Promise<string>((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(',')[1] ?? '');
+    fr.onerror = () => reject(new Error('تعذّر قراءة الملف'));
+    fr.readAsDataURL(f);
+  });
+
+  const previewImport = async (f: File | null) => {
+    setImpFile(f); setImpPreview(null); setImpErr(''); setImpDone('');
+    if (!f) return;
+    setImpBusy(true);
+    try {
+      const fileBase64 = await readBase64(f);
+      const d = await api.post<any>(`/teacher/exams/${examId}/grades/import`, { fileBase64, dryRun: true });
+      setImpPreview(d.preview);
+    } catch (e: any) { setImpErr(e.message ?? 'تعذّر قراءة الملف'); } finally { setImpBusy(false); }
+  };
+
+  const applyImportNow = async () => {
+    if (!impFile) return;
+    setImpBusy(true); setImpErr('');
+    try {
+      const fileBase64 = await readBase64(impFile);
+      const d = await api.post<any>(`/teacher/exams/${examId}/grades/import`, { fileBase64, dryRun: false });
+      if (d.written) {
+        setImpDone(`تم: ${d.result.created} جديد و${d.result.updated} تحديث${d.result.absent ? ` و${d.result.absent} غياب` : ''}.`);
+        setImpPreview(null); setImpFile(null);
+        setToast({ message: 'تم استيراد الدرجات', tone: 'ok' });
+        window.location.reload();
+      } else {
+        setImpPreview(d.preview);
+        setImpErr('فيه أخطاء في الملف — مفيش حاجة اتكتبت.');
+      }
+    } catch (e: any) { setImpErr(e.message ?? 'تعذّر الاستيراد'); } finally { setImpBusy(false); }
+  };
 
   const sendRequest = async () => {
     if (!reqFor) return;
@@ -201,6 +255,52 @@ export default function GradeEntry() {
             {reqErr && <div className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{reqErr}</div>}
           </div>
         </Modal>
+
+        <Card className="card-pad">
+          <SectionTitle title="إدخال من إكسل" hint="نزّل القالب، اكتب الدرجات، ارفعه — والمعاينة قبل أي كتابة" />
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-ghost !px-3 !py-2 !text-xs" onClick={downloadTemplate}>تحميل قالب إكسل</button>
+            <input id="grade-import" type="file" accept=".xlsx,.xls" className="sr-only"
+              onChange={(e) => previewImport(e.target.files?.[0] ?? null)} />
+            <label htmlFor="grade-import" className="btn-primary !px-3 !py-2 !text-xs cursor-pointer">
+              {impBusy ? 'جارٍ القراءة…' : 'رفع ملف الدرجات'}
+            </label>
+            <span className="text-[11px] text-ink/50">{impFile ? impFile.name : 'ما فيش ملف مختار'}</span>
+          </div>
+
+          {impErr && <div className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{impErr}</div>}
+          {impDone && <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{impDone}</div>}
+
+          {impPreview && (
+            <div className="mt-4 rounded-xl border border-line px-3 py-3">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                <div>صفوف: <span className="font-extrabold">{num(impPreview.totalRows)}</span></div>
+                <div>سليم: <span className="font-extrabold text-emerald-700">{num(impPreview.valid)}</span></div>
+                <div>جديد: <span className="font-extrabold">{num(impPreview.create)}</span></div>
+                <div>تحديث: <span className="font-extrabold">{num(impPreview.update)}</span></div>
+                <div>غياب: <span className="font-extrabold">{num(impPreview.absent)}</span></div>
+                <div>فاضي (مش هيتلمس): <span className="font-extrabold">{num(impPreview.untouched)}</span></div>
+                <div>أخطاء: <span className="font-extrabold text-red-700">{num(impPreview.errors.length)}</span></div>
+              </div>
+              {impPreview.errors.length > 0 && (
+                <ul className="mt-3 max-h-52 space-y-1 overflow-auto">
+                  {impPreview.errors.map((e: any, i: number) => (
+                    <li key={i} className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800">
+                      صف {num(e.row)} · {e.code || 'بدون كود'} · {e.name || '—'} — {e.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {impPreview.errors.length === 0 && (
+                <div className="mt-3 flex justify-end">
+                  <button type="button" className="btn-primary !px-3 !py-2 !text-xs" disabled={impBusy} onClick={applyImportNow}>
+                    {impBusy ? 'جارٍ الكتابة…' : `تأكيد واستيراد ${num(impPreview.valid)} درجة`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
 
         {data.students.length > 0 && !locked && (
           <div className="sticky bottom-16 z-20 lg:bottom-4">

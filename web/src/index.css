@@ -29,3 +29,17 @@
   .nav-item { @apply flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-brand-100/80 hover:bg-white/10 hover:text-white transition; }
   .nav-item-active { @apply bg-white/15 text-white shadow-inner; }
 }
+
+/* ---------- الطباعة: الورقة اللي بتتسلّم لولي الأمر ---------- */
+@media print {
+  @page { size: A4; margin: 12mm; }
+  html, body { background: #fff !important; }
+  .card { border: none !important; box-shadow: none !important; border-radius: 0 !important; }
+  .result-sheet { width: 100%; }
+  /* الورقة تاخد عرض الصفحة كامل، مش عرض المحتوى على الشاشة */
+  main, .card-pad { max-width: none !important; padding: 0 !important; }
+  a[href]::after { content: none !important; }
+  /* شريط التمرير ما يطلعش في الورقة */
+  html, body { overflow: visible !important; }
+  ::-webkit-scrollbar { display: none !important; width: 0 !important; }
+}

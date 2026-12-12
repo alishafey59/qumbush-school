@@ -6,7 +6,7 @@ import { badRequest, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireRole, type SessionUser } from '../auth.js';
 import { hashSecret, randomCode, randomPin } from '../password.js';
 import { logAudit } from '../audit.js';
-import { termResults } from '../results.js';
+import { termResults, rankOf } from '../results.js';
 import { dailyRoster, saveDaily } from '../daily.js';
 import { EGYPT_MOBILE, listPending, normalizePhone, queueAbsenceNotice, queueTermResults } from '../pending.js';
 import { todayInCairo } from '../time.js';
@@ -743,6 +743,29 @@ export function adminRoutes(db: Db): Router {
     ok(res, { className: cls.rows[0].name, ...data });
   }));
 
+  // بيانات ورقة النتيجة لكل الفصل: صفحة لكل طالب عند الطباعة
+  r.get('/results/print', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const classId = String(req.query.classId ?? '');
+    if (!classId) throw badRequest('الفصل مطلوب');
+    const termId = req.query.termId ? String(req.query.termId) : null;
+    const data = await termResults(db, classId, termId);
+    const info = await classInfo(db, classId);
+    const ranks = new Map<string, number | null>();
+    for (const st of data.students) ranks.set(st.student_id, rankOf(data.students, st.student_id).rank);
+    const rankAvailable = data.students.length > 0 && data.students.every((st) => st.subjects.every((x) => x.final));
+    const st1 = await getSettings(db);
+    ok(res, {
+      school: { name: st1.school_name ?? '', address: st1.school_address ?? '', phone: st1.school_phone ?? '' },
+      term: data.term,
+      class: info,
+      rankAvailable,
+      classSize: data.students.length,
+      printedAt: new Date().toISOString(),
+      students: data.students.map((st) => ({ ...st, rank: rankAvailable ? ranks.get(st.student_id) ?? null : null }))
+    });
+  }));
+
   r.get('/results/:studentId', wrap(async (req, res) => {
     const s = await db.query(
       `select s.id, e.class_id from students s
@@ -753,7 +776,19 @@ export function adminRoutes(db: Db): Router {
     const data = await termResults(db, s.rows[0].class_id, termId);
     const row = data.students.find((x) => x.student_id === req.params.studentId);
     if (!row) throw notFound('لا توجد نتيجة لهذا الطالب في الترم الحالي');
-    ok(res, { term: data.term, student: row });
+    const info = await classInfo(db, s.rows[0].class_id);
+    const rank = rankOf(data.students, row.student_id);
+    const st0 = await getSettings(db);
+    ok(res, {
+      school: { name: st0.school_name ?? '', address: st0.school_address ?? '', phone: st0.school_phone ?? '' },
+      term: data.term,
+      student: row,
+      class: info,
+      rank: rank.rank,
+      rankAvailable: rank.available,
+      classSize: rank.size,
+      printedAt: new Date().toISOString()
+    });
   }));
 
   // ---------------- الامتحانات وإسناد المدرس ----------------
@@ -1226,6 +1261,15 @@ export function adminRoutes(db: Db): Router {
   }));
 
   // ---------------- الإعدادات ----------------
+  // اسم الفصل والعام الدراسي لورقة النتيجة
+  async function classInfo(dbc: Db, classId: string) {
+    const r = await dbc.query(
+      `select c.id, c.name, c.grade_level, ay.name as academic_year
+         from classes c left join academic_years ay on ay.id = c.academic_year_id
+        where c.id = $1`, [classId]);
+    return r.rows[0] ?? null;
+  }
+
   // ---------------- النسخة الاحتياطية ----------------
   // الملف بيتولّد في الذاكرة وبيتسلّم للمدير في نفس الطلب: مش بيتخزن على
   // السيرفر ولا في أي مكان عام. فيه بيانات الطلاب كلها، والشاشة بتقول كده.
@@ -1280,6 +1324,8 @@ export function adminRoutes(db: Db): Router {
     const user = requireRole(req, 'admin');
     const schema = z.object({
       school_name: z.string().trim().min(3).max(120).optional(),
+      school_address: z.string().trim().max(200).optional(),
+      school_phone: z.string().trim().max(40).optional(),
       absence_threshold: z.coerce.number().int().min(1).max(60).optional(),
       pass_mark: z.coerce.number().min(0).max(100).optional(),
       max_upload_mb: z.coerce.number().min(1).max(50).optional(),

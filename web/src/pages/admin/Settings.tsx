@@ -25,6 +25,8 @@ export default function AdminSettings() {
     try {
       await api.patch('/admin/settings', {
         school_name: form.school_name,
+        school_address: form.school_address ?? '',
+        school_phone: form.school_phone ?? '',
         absence_threshold: Number(form.absence_threshold),
         pass_mark: Number(form.pass_mark),
         max_upload_mb: Number(form.max_upload_mb)
@@ -103,6 +105,14 @@ export default function AdminSettings() {
         <Card className="card-pad">
           <SectionTitle title="بيانات المدرسة" />
           <Field label="اسم المدرسة"><input className="input" value={form.school_name ?? ''} onChange={(e) => setForm({ ...form, school_name: e.target.value })} /></Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="عنوان المدرسة" hint="يُطبع في ترويسة بيان الدرجات — اختياري">
+              <input className="input" value={form.school_address ?? ''} onChange={(e) => setForm({ ...form, school_address: e.target.value })} placeholder="مثال: قمبش — مركز ملوي، المنيا" />
+            </Field>
+            <Field label="تليفون المدرسة" hint="يُطبع في الترويسة — اختياري">
+              <input className="input" dir="ltr" value={form.school_phone ?? ''} onChange={(e) => setForm({ ...form, school_phone: e.target.value })} placeholder="086 000 0000" />
+            </Field>
+          </div>
         </Card>
 
         <Card className="card-pad">
