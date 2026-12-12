@@ -90,6 +90,9 @@ export async function buildBackup(db: Db, schoolName: string): Promise<BackupFil
     const data: Record<string, Record<string, unknown>[]> = {};
     const counts: Record<string, number> = {};
     for (const t of tables) {
+      // بايتات الملفات مابتدخلش الجداول: JSON.stringify للـbytea بينفخها ~٤ أضعاف
+      // وتخلي النسخة تتعدى حد الطلب. بتتحول base64 في مصفوفة files تحت.
+      if (t === 'file_blobs') { data[t] = []; counts[t] = 0; continue; }
       const r = await db.query(`select * from "${t}"`);
       data[t] = r.rows as Record<string, unknown>[];
       // النسخة بيانات مدرسة، مش خزنة مفاتيح: الهاشات مش بتخرج في الملف أبدًا.
@@ -113,6 +116,12 @@ export async function buildBackup(db: Db, schoolName: string): Promise<BackupFil
       const rel = String((row as any).storage_path ?? '');
       if (!rel || listed.has(rel)) continue;
       listed.add(rel);
+      const blob = await db.query<{ data: Buffer | null }>(`select file_blob($1) as data`, [(row as any).id]);
+      const fromDb = blob.rows[0]?.data;
+      if (fromDb && fromDb.length) {
+        files.push({ storagePath: rel, base64: Buffer.from(fromDb).toString('base64') });
+        continue;
+      }
       const abs = path.resolve(config.storageDir, rel);
       if (!abs.startsWith(path.resolve(config.storageDir)) || !fs.existsSync(abs)) continue;
       files.push({ storagePath: rel, base64: fs.readFileSync(abs).toString('base64') });
@@ -233,7 +242,13 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
         const abs = path.resolve(root, rel);
         if (!abs.startsWith(root)) continue;
         fs.mkdirSync(root, { recursive: true });
-        fs.writeFileSync(abs, Buffer.from(String(f.base64 ?? ''), 'base64'));
+        const bytes = Buffer.from(String(f.base64 ?? ''), 'base64');
+        fs.writeFileSync(abs, bytes);
+        // والمكان الحقيقي بقى الداتابيز: نرجّعها للجدول كمان
+        const fid = await db.query(`select id from educational_files where storage_path = $1 limit 1`, [rel]);
+        if (fid.rows[0] && bytes.length) {
+          await db.query(`select store_file_blob($1, $2)`, [fid.rows[0].id, bytes]);
+        }
         files++;
       }
 

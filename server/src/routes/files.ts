@@ -11,6 +11,7 @@ import { requireAuth, requireRole } from '../auth.js';
 import { canViewFile, getStudentContext, guardianChildren } from '../permissions.js';
 import { logAudit } from '../audit.js';
 import { clientIp } from '../client-ip.js';
+import { FILE_MAX_BYTES, isBlockedMime, getBlob, putBlob, storageUsage } from '../file-store.js';
 
 const ALLOWED_MIME = [
   'application/pdf',
@@ -71,14 +72,22 @@ export function fileRoutes(db: Db): Router {
       subject_id: (file.subject_id as string | null) ?? null,
       visibility: file.visibility as 'class' | 'school' | 'staff'
     }))) throw forbidden('لا تملك صلاحية تحميل هذا الملف');
-    const abs = path.resolve(config.storageDir, file.storage_path);
-    if (!abs.startsWith(path.resolve(config.storageDir)) || !fs.existsSync(abs)) throw notFound('الملف غير متاح على الخادم');
+    // البايتات من الداتابيز، مش من القرص: القرص على الاستضافة مؤقت.
+    // الاستثناء: ملف قديم اتخزن قبل النقل ومكانش على القرص وقت الاستيراد.
+    let buf = await getBlob(db, file.id);
+    if (!buf) {
+      const root = path.resolve(config.storageDir);
+      const abs = path.resolve(root, String(file.storage_path ?? ''));
+      if (abs.startsWith(root) && fs.existsSync(abs)) buf = fs.readFileSync(abs);
+    }
+    if (!buf) throw notFound('الملف غير متاح على الخادم');
     await logAudit(db, { actorId: user.id, actorRole: user.role, action: 'file.downloaded', entityType: 'file', entityId: file.id, ip: clientIp(req) });
     res.setHeader('Content-Type', file.mime_type);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.original_name)}`);
     res.setHeader('Cache-Control', 'private, no-store');
-    fs.createReadStream(abs).pipe(res);
+    res.setHeader('Content-Length', String(buf.length));
+    res.end(buf);
   }));
 
   r.post('/', wrap(async (req, res) => {
@@ -95,6 +104,7 @@ export function fileRoutes(db: Db): Router {
     }).safeParse(req.body);
     if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات الملف غير مكتملة');
     const d = body.data;
+    if (isBlockedMime(d.mimeType)) throw badRequest('الفيديو والصوت غير مسموحين في ملفات المدرسة', 'mime_not_allowed');
     if (!ALLOWED_MIME.includes(d.mimeType)) throw badRequest('نوع الملف غير مسموح', 'mime_not_allowed');
     const buf = Buffer.from(d.dataBase64, 'base64');
     if (!buf.length) throw badRequest('الملف فارغ');
@@ -102,9 +112,18 @@ export function fileRoutes(db: Db): Router {
     // قبل كده الإعداد ده كان معروضًا في الشاشة ومش مقروء من أي كود.
     const st = await getSettings(db);
     const settingLimit = Math.round(Number(st.max_upload_mb ?? 5) * 1024 * 1024);
-    const limit = Math.min(config.maxUploadBytes, settingLimit);
+    // سقف المدرسة ٥ ميجا، وأقل لو المدير قلّل الحد في الإعدادات
+    const limit = Math.min(config.maxUploadBytes, settingLimit, FILE_MAX_BYTES);
     if (buf.length > limit) {
-      throw badRequest(`حجم الملف أكبر من الحد المسموح (${Math.round(limit / 1024 / 1024)} ميجابايت)`, 'too_large');
+      throw badRequest(`الملف أكبر من ${Math.round(limit / 1024 / 1024)} ميجا`, 'too_large');
+    }
+    // الميزانية الكلية: الرفع بيتوقف، لكن القراءة والدرجات والحضور شغالين
+    const usage = await storageUsage(db, Number(st.file_budget_mb ?? 600));
+    if (usage.full) {
+      throw badRequest('مساحة ملفات المدرسة خلصت. التحميل شغال، بس الرفع الجديد متوقف لحد ما مساحة تتفضى.', 'storage_full');
+    }
+    if (usage.usedBytes + buf.length > usage.budgetBytes) {
+      throw badRequest('الملف ده أكبر من المساحة المتبقية للمدرسة.', 'storage_full');
     }
     // نوع الملف من محتواه، مش من كلام العميل: كل صيغة مسموحة ليها بصمة معروفة.
     if (d.mimeType === 'application/pdf' && buf.subarray(0, 4).toString() !== '%PDF') {
@@ -114,19 +133,26 @@ export function fileRoutes(db: Db): Router {
       throw badRequest('محتوى الملف لا يطابق نوعه', 'bad_magic');
     }
     const safeName = d.filename.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 120);
+    // storage_path بقى مرجع تاريخي بس (للاستيراد القديم)؛ البايتات في file_blobs
     const rel = `${randomUUID()}-${safeName}`;
-    fs.mkdirSync(config.storageDir, { recursive: true });
-    fs.writeFileSync(path.join(config.storageDir, rel), buf);
     const ins = await db.query(
       `insert into educational_files (title, description, subject_id, class_id, uploaded_by, storage_path, original_name, mime_type, byte_size, visibility)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
       [d.title, d.description ?? null, d.subjectId ?? null, d.classId ?? null, user.id, rel, safeName, d.mimeType, buf.length, d.visibility]
     );
+    await putBlob(db, ins.rows[0].id, buf);
     await logAudit(db, {
       actorId: user.id, actorRole: user.role, action: 'file.uploaded', entityType: 'file',
       entityId: ins.rows[0].id, ip: clientIp(req), details: { title: d.title, bytes: buf.length, mime: d.mimeType }
     });
     ok(res, { id: ins.rows[0].id }, 201);
+  }));
+
+  // استهلاك المساحة: المدير يشوفه، وعنده تحذير عند ٧٠٪
+  r.get('/usage', wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const st = await getSettings(db);
+    ok(res, await storageUsage(db, Number(st.file_budget_mb ?? 600)));
   }));
 
   return r;

@@ -1,0 +1,70 @@
+/**
+ * تخزين ملفات المدرسة في الداتابيز بدل القرص.
+ *
+ * حدود المدرسة (من طلب المدير): ٥ ميجا للملف، ممنوع فيديو وصوت،
+ * وميزانية كلية ٦٠٠ ميجا — عند ٧٠٪ تحذير، وعند ١٠٠٪ الرفع يتوقف
+ * **والقراءة والتحميل والدرجات والحضور يفضلوا شغالين**.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import type { Db } from './db.js';
+import { config } from './config.js';
+
+export const FILE_MAX_BYTES = 5 * 1024 * 1024;
+export const DEFAULT_BUDGET_MB = 600;
+
+/** أنواع ممنوعة صريحة: الفيديو والصوت بياكلوا المساحة كلها. */
+export const BLOCKED_PREFIXES = ['video/', 'audio/'];
+
+export function isBlockedMime(mime: string): boolean {
+  const m = (mime || '').toLowerCase();
+  return BLOCKED_PREFIXES.some((p) => m.startsWith(p));
+}
+
+export async function storageUsage(db: Db, budgetMb: number) {
+  const r = await db.query<{ used: string }>(`select files_storage_used()::bigint as used`);
+  const used = Number(r.rows[0]?.used ?? 0);
+  const budget = Math.max(1, Number(budgetMb || DEFAULT_BUDGET_MB)) * 1024 * 1024;
+  const percent = budget > 0 ? Math.round((used / budget) * 1000) / 10 : 0;
+  return {
+    usedBytes: used,
+    budgetBytes: budget,
+    percent,
+    full: used >= budget,
+    warn: percent >= 70,
+    remainingBytes: Math.max(0, budget - used)
+  };
+}
+
+export async function putBlob(db: Db, fileId: string, buf: Buffer) {
+  const sha = createHash('sha256').update(buf).digest('hex');
+  await db.query(`select store_file_blob($1, $2, $3)`, [fileId, buf, sha]);
+  return sha;
+}
+
+export async function getBlob(db: Db, fileId: string): Promise<Buffer | null> {
+  const r = await db.query<{ data: Buffer | Uint8Array | null }>(`select file_blob($1) as data`, [fileId]);
+  const d = r.rows[0]?.data;
+  if (!d) return null;
+  return Buffer.isBuffer(d) ? d : Buffer.from(d);
+}
+
+/**
+ * نقل ملفات القرص القديمة للداتابيز — مرة واحدة، وبلا أثر لو مفيش ملفات.
+ * الترحيل نفسه مابيقراش القرص، فالنقل بيحصل عند الإقلاع.
+ */
+export async function importLegacyFiles(db: Db): Promise<{ imported: number; missing: number }> {
+  const rows = await db.query<{ file_id: string; storage_path: string }>(`select * from files_missing_blob()`);
+  let imported = 0, missing = 0;
+  const root = path.resolve(config.storageDir);
+  for (const row of rows.rows) {
+    const abs = path.resolve(root, row.storage_path ?? '');
+    if (!abs.startsWith(root) || !fs.existsSync(abs)) { missing++; continue; }
+    const buf = fs.readFileSync(abs);
+    if (!buf.length) { missing++; continue; }
+    await putBlob(db, row.file_id, buf);
+    imported++;
+  }
+  return { imported, missing };
+}

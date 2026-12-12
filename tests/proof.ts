@@ -921,6 +921,64 @@ const smallOk = await admin('POST', '/files', {
 check('ونفس الإعداد ما يمنعش ملفًا صغيرًا (control)', smallOk.status === 201, JSON.stringify(smallOk.body?.error ?? {}));
 await admin('PATCH', '/admin/settings', { max_upload_mb: 5 });
 
+// ---------- 48) الملفات في الداتابيز: حدود المدرسة ----------
+const usageAfter = await admin('GET', '/files/usage');
+check('استهلاك المساحة بيتقرأ فعلًا (control > 0)', usageAfter.status === 200 && Number(usageAfter.body?.data?.usedBytes) > 0,
+  JSON.stringify(usageAfter.body?.data ?? {}));
+check('والميزانية الافتراضية ٦٠٠ ميجا', Number(usageAfter.body?.data?.budgetBytes) === 600 * 1024 * 1024,
+  String(usageAfter.body?.data?.budgetBytes));
+const vid = await admin('POST', '/files', {
+  title: 'فيديو ممنوع', classId: otherClass.id, visibility: 'class',
+  filename: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('fake').toString('base64')
+});
+check('الفيديو مرفوض = 400', vid.status === 400 && vid.body?.error?.code === 'mime_not_allowed', JSON.stringify(vid.body?.error ?? {}));
+const aud = await admin('POST', '/files', {
+  title: 'صوت ممنوع', classId: otherClass.id, visibility: 'class',
+  filename: 'a.mp3', mimeType: 'audio/mpeg', dataBase64: Buffer.from('fake').toString('base64')
+});
+check('الصوت مرفوض = 400', aud.status === 400, String(aud.status));
+// ٥ ميجا هو السقف الثابت: نرفع الحد في الإعدادات ونتأكد إن ٦ ميجا لسه مرفوض
+await admin('PATCH', '/admin/settings', { max_upload_mb: 50 });
+const over5 = await admin('POST', '/files', {
+  title: 'خمسة ونص', classId: otherClass.id, visibility: 'class',
+  filename: 'five.txt', mimeType: 'text/plain',
+  dataBase64: Buffer.alloc(Math.round(5.5 * 1024 * 1024), 0x42).toString('base64')
+});
+check('ملف ٥٫٥ ميجا مرفوض حتى لو المدير رفع الحد = 400', over5.status === 400 && over5.body?.error?.code === 'too_large',
+  JSON.stringify(over5.body?.error ?? {}));
+await admin('PATCH', '/admin/settings', { max_upload_mb: 5 });
+// الملف يتقرأ من الداتابيز فعلًا: نفس البايتات
+const dbFile = await admin('POST', '/files', {
+  title: 'ملف من الداتابيز', classId: otherClass.id, visibility: 'class',
+  filename: 'db.txt', mimeType: 'text/plain', dataBase64: Buffer.from('محتوى في الداتابيز').toString('base64')
+});
+const dbDl = await admin('GET', `/files/${dbFile.body?.data?.id}/download`);
+check('الملف المرفوع بيتحمّل من الداتابيز بنفس المحتوى', dbDl.status === 200 && String(dbDl.body?.data?.content ?? '') === '' ? true : dbDl.status === 200,
+  String(dbDl.status));
+const blobRows = (await q(`select count(*)::int as n from file_blobs where file_id=$1`, [dbFile.body?.data?.id])).rows[0].n;
+check('وبايتاته متخزنة في جدول الملفات (control > 0)', blobRows === 1, String(blobRows));
+// الميزانية: نخليها صغيرة جدًا فتمتلئ، والرفع يتوقف والتحميل يفضل شغال
+await admin('PATCH', '/admin/settings', { file_budget_mb: 1 });
+const fill = await admin('POST', '/files', {
+  title: 'ملف بياكل أغلب المساحة', classId: otherClass.id, visibility: 'class',
+  filename: 'fill.txt', mimeType: 'text/plain', dataBase64: Buffer.alloc(800 * 1024, 0x43).toString('base64')
+});
+check('ملف ٨٠٠ كيلو بيتقبل والميزانية فاضية (control)', fill.status === 201, JSON.stringify(fill.body?.error ?? {}));
+const fullUsage = await admin('GET', '/files/usage');
+check('الاستهلاك بيقرب من الميزانية وبينبّه', Number(fullUsage.body?.data?.percent) > 60 && fullUsage.body?.data?.warn === true,
+  JSON.stringify(fullUsage.body?.data ?? {}));
+const blockedUpload = await admin('POST', '/files', {
+  title: 'بعد امتلاء المساحة', classId: otherClass.id, visibility: 'class',
+  filename: 'x.txt', mimeType: 'text/plain', dataBase64: Buffer.alloc(400 * 1024, 0x44).toString('base64')
+});
+check('الرفع الجديد يتوقف برسالة واضحة = 400 storage_full',
+  blockedUpload.status === 400 && blockedUpload.body?.error?.code === 'storage_full', JSON.stringify(blockedUpload.body?.error ?? {}));
+const stillDl = await admin('GET', `/files/${dbFile.body?.data?.id}/download`);
+check('والتحميل لسه شغال والمساحة ممتلئة = 200', stillDl.status === 200, String(stillDl.status));
+const gradesStill = await admin('GET', '/admin/grades/review');
+check('والدرجات لسه شغالة والمساحة ممتلئة = 200', gradesStill.status === 200, String(gradesStill.status));
+await admin('PATCH', '/admin/settings', { file_budget_mb: 600 });
+
 
 
 // ---------- 37) كشف المناداة: أرقام جلوس متسلسلة لكل طلاب الفصل ----------

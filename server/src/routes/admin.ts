@@ -1338,6 +1338,7 @@ export function adminRoutes(db: Db): Router {
       absence_threshold: z.coerce.number().int().min(1).max(60).optional(),
       pass_mark: z.coerce.number().min(0).max(100).optional(),
       max_upload_mb: z.coerce.number().min(1).max(50).optional(),
+      file_budget_mb: z.coerce.number().int().min(1).max(100000).optional(),
       // ملاحظة: message_policy وretention_days كانوا معروضين في الشاشة ومش مقروءين
       // من أي كود، فاتشالوا بدل ما يوعدوا المدير بحاجة مش موجودة.
     }).safeParse(req.body);

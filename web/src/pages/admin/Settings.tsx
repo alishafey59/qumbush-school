@@ -17,6 +17,8 @@ export default function AdminSettings() {
   const [safetyNote, setSafetyNote] = useState('');
   const [toast, setToast] = useState('');
   const [err, setErr] = useState('');
+  const usage = useFetch<{ usedBytes: number; budgetBytes: number; percent: number; warn: boolean; full: boolean; remainingBytes: number }>('/files/usage');
+  const mb = (b: number) => `${Math.round((b / 1024 / 1024) * 10) / 10} ميجا`;
 
   useEffect(() => { if (data) setForm(data.settings); }, [data]);
 
@@ -113,6 +115,29 @@ export default function AdminSettings() {
               <input className="input" dir="ltr" value={form.school_phone ?? ''} onChange={(e) => setForm({ ...form, school_phone: e.target.value })} placeholder="086 000 0000" />
             </Field>
           </div>
+        </Card>
+
+        <Card className="card-pad">
+          <SectionTitle title="مساحة الملفات" hint="المذكرات والملازم بتتخزن في قاعدة البيانات، والحد الأقصى ٥ ميجا للملف" />
+          {usage.loading ? <Spinner /> : usage.error ? <ErrorBox message={usage.error} onRetry={usage.reload} /> : usage.data && (
+            <div className="space-y-2">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-line/50">
+                <div className={`h-full rounded-full ${usage.data.full ? 'bg-red-600' : usage.data.warn ? 'bg-amber-500' : 'bg-brand-600'}`}
+                     style={{ width: `${Math.min(100, usage.data.percent)}%` }} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>المستخدم: <b>{mb(usage.data.usedBytes)}</b> من {mb(usage.data.budgetBytes)}</span>
+                <span className={usage.data.full ? 'font-bold text-red-700' : 'text-ink/60'}>
+                  {usage.data.full ? 'المساحة خلصت — الرفع متوقف والتحميل شغال' : `المساحة المتبقية: ${mb(usage.data.remainingBytes)}`}
+                </span>
+              </div>
+              {usage.data.warn && !usage.data.full && (
+                <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+                  المساحة المتبقية {mb(usage.data.remainingBytes)} — قربت تخلص.
+                </div>
+              )}
+            </div>
+          )}
         </Card>
 
         <Card className="card-pad">
