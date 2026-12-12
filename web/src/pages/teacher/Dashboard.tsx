@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { Layout } from '../../components/Layout';
 import { Card, SectionTitle, StatCard, Spinner, ErrorBox, EmptyState, Badge } from '../../components/ui';
 import { useFetch } from '../../lib/useFetch';
@@ -20,7 +21,11 @@ export default function TeacherDashboard() {
   if (!data) return null;
 
   return (
-    <Layout title="لوحة المدرس" subtitle="موادك وفصولك المسندة فقط">
+    <Layout
+      title="لوحة المدرس"
+      subtitle="موادك وفصولك المسندة فقط"
+      actions={<Link to="/teacher/attendance" className="btn-primary !px-3 !py-2 !text-xs">تسجيل الحضور</Link>}
+    >
       <div className="space-y-5">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard label="طلابي" value={num(data.counts.my_students)} icon={<IconUsers />} />
@@ -67,7 +72,7 @@ export default function TeacherDashboard() {
               <table className="w-full min-w-[620px] text-sm">
                 <thead><tr className="table-head text-right">
                   <th className="px-3 py-2">الامتحان</th><th className="px-3 py-2">الفصل</th><th className="px-3 py-2">التاريخ</th>
-                  <th className="px-3 py-2">مُدخلة</th><th className="px-3 py-2">الحالة</th>
+                  <th className="px-3 py-2">مُدخلة</th><th className="px-3 py-2">الحالة</th><th className="px-3 py-2"></th>
                 </tr></thead>
                 <tbody className="divide-y divide-line/70">
                   {data.exams.map((e) => {
@@ -79,6 +84,11 @@ export default function TeacherDashboard() {
                         <td className="px-3 py-2.5 text-[11px] text-ink/45">{date(e.exam_date)}</td>
                         <td className="px-3 py-2.5 tabular-nums">{num(e.graded)}</td>
                         <td className="px-3 py-2.5"><Badge tone={statusTone(st)}>{STATUS_LABELS[st]}</Badge></td>
+                        <td className="px-3 py-2.5">
+                          <Link to={`/teacher/exams/${e.id}/grades`} className="btn-ghost !px-2.5 !py-1 !text-[11px]">
+                            إدخال الدرجات
+                          </Link>
+                        </td>
                       </tr>
                     );
                   })}

@@ -10,7 +10,7 @@ import { IconUsers, IconTeacher, IconChart, IconAlert, IconCheck, IconBook } fro
 
 interface Dashboard {
   schoolName: string;
-  counts: { students: number; teachers: number; classes: number; subjects: number; guardians: number; active_accounts: number };
+  counts: { students: number; teachers: number; classes: number; subjects: number; guardians: number; active_accounts: number; students_without_guardian_phone: number };
   attendance: { present: number; absent: number; late: number; excused: number; total: number; rate: number; byClass: { class_name: string; total: number; attended: number; rate: number }[] };
   grades: Record<string, number>;
   pendingReviews: { exam_id: string; title: string; subject_name: string; class_name: string; teacher_name: string | null; graded: number; submitted_at: string; max_score: number; avg_score: number | null }[];
@@ -35,11 +35,18 @@ export default function AdminDashboard() {
     <Layout title="لوحة التحكم" subtitle={`${data.schoolName} — العام الدراسي الحالي`}
       actions={<Link to="/admin/students" className="btn-ghost hidden sm:inline-flex">إدارة الطلاب</Link>}>
       <div className="space-y-5">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <StatCard label="الطلاب النشطون" value={num(data.counts.students)} icon={<IconUsers />} hint={`${num(data.counts.guardians)} ولي أمر مرتبط`} />
           <StatCard label="المدرسون" value={num(data.counts.teachers)} tone="gold" icon={<IconTeacher />} hint={`${num(data.counts.classes)} فصل · ${num(data.counts.subjects)} مادة`} />
           <StatCard label="بانتظار اعتمادك" value={num(data.pendingReviews.length)} tone="red" icon={<IconAlert />} hint="مجموعات درجات مرسلة للمراجعة" />
           <StatCard label="نسبة الحضور (٣٠ يومًا)" value={pct(att.rate)} tone="emerald" icon={<IconChart />} hint={`${num(att.total)} تسجيل حضور`} />
+          <StatCard
+            label="طلاب بلا رقم ولي أمر"
+            value={num(data.counts.students_without_guardian_phone)}
+            tone={data.counts.students_without_guardian_phone > 0 ? 'red' : 'emerald'}
+            icon={<IconAlert />}
+            hint="إشعار الغياب داخل التطبيق لن يصل لهم"
+          />
         </div>
 
         {msg && <div className="rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-xs font-bold text-brand-700">{msg}</div>}

@@ -1,8 +1,12 @@
 import { Router } from 'express';
+import { z } from 'zod';
+import { badRequest } from '../http.js';
+import { logAudit } from '../audit.js';
 import type { Db } from '../db.js';
 import { forbidden, ok, wrap } from '../http.js';
 import { requireRole } from '../auth.js';
 import { getStudentContext } from '../permissions.js';
+import { termResults } from '../results.js';
 
 export function studentRoutes(db: Db): Router {
   const r = Router();
@@ -57,6 +61,27 @@ export function studentRoutes(db: Db): Router {
       announcements: announcements.rows,
       notifications: notifications.rows
     });
+  }));
+
+  /** رقم ولي الأمر: بيان في ملف الطالب، يعدّله الطالب نفسه فقط */
+  r.patch('/guardian-phone', wrap(async (req, res) => {
+    const user = requireRole(req, 'student');
+    const body = z.object({ phone: z.string().trim().max(30).nullable() }).safeParse(req.body);
+    if (!body.success) throw badRequest('رقم غير صالح');
+    const phone = body.data.phone ? body.data.phone.replace(/[^\d+]/g, '') : null;
+    if (phone && phone.replace(/\D/g, '').length < 8) throw badRequest('رقم التليفون غير مكتمل');
+    const c = await ctx(req);
+    await db.query('select set_my_guardian_phone($1)', [phone]);
+    await logAudit(db, { actorId: user.id, actorRole: 'student', action: 'student.guardian_phone_updated', entityType: 'student', entityId: c.student_id, ip: (req as any).ip });
+    ok(res, { phone });
+  }));
+
+  r.get('/term-result', wrap(async (req, res) => {
+    const c = await ctx(req);
+    if (!c.class_id) return ok(res, { term: null, student: null });
+    const data = await termResults(db, c.class_id, null);
+    const row = data.students.find((x) => x.student_id === c.student_id) ?? null;
+    ok(res, { term: data.term, student: row });
   }));
 
   r.get('/grades', wrap(async (req, res) => {

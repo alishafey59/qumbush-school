@@ -5,6 +5,7 @@ export interface StudentContext {
   student_id: string;
   profile_id: string;
   student_code: string;
+  guardian_phone: string | null;
   status: string;
   class_id: string | null;
   class_name: string | null;
@@ -17,7 +18,7 @@ export interface StudentContext {
 
 export async function getStudentContext(db: Db, profileId: string): Promise<StudentContext | null> {
   const r = await db.query(
-    `select s.id as student_id, s.profile_id, s.student_code, s.status,
+    `select s.id as student_id, s.profile_id, s.student_code, s.guardian_phone, s.status,
             c.id as class_id, c.name as class_name, c.grade_level,
             ay.id as academic_year_id, ay.name as academic_year,
             tm.id as term_id, tm.name as term_name

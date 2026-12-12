@@ -32,7 +32,8 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
     await db.exec(`truncate table messages, conversation_participants, conversations, notifications, audit_logs,
       grade_change_requests, grades, exams, attendance, assignments, educational_files, announcements,
       timetable_slots, guardian_students, guardians, enrollments, student_codes, students, teachers,
-      teacher_assignments, classes, subjects, terms, academic_years, sessions, login_attempts, settings, profiles
+      teacher_assignments, classes, subjects, terms, academic_years, sessions, login_attempts, settings, profiles,
+      recovery_requests, throttle_counters
       restart identity cascade`);
     console.log('تم مسح البيانات القديمة.');
   }
@@ -75,8 +76,8 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
     tn++;
     const pw = genPassword();
     staffPasswords[username] = pw;
-    const p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password) values ('teacher',$1,$2,$3,true) returning id`,
-      [fullName, username, hashSecret(pw)]);
+    const p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('teacher',$1,$2,$3,$4,true) returning id`,
+      [fullName, username, hashSecret(pw), `0100000${String(tn).padStart(4, '0')}`]);
     const t = await q(`insert into teachers (profile_id, employee_no, phone) values ($1,$2,$3) returning id`,
       [p.id, `T-${String(tn).padStart(3, '0')}`, `0100000${String(tn).padStart(4, '0')}`]);
     teachers[username] = { id: t.id, profileId: p.id, subject: subjects[subj], fullName };
@@ -98,11 +99,13 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
   const students: any[] = [];
   const credentials: { name: string; code: string; pin: string; className: string }[] = [];
   for (const [fullName, className] of studentDefs) {
+    // رقم ولي الأمر بيان في ملف الطالب (ليس وسيلة دخول): نصف الطلاب فقط لهم رقم مسجل
+    const guardianPhone = credentials.length % 2 === 0 ? `0110000${String(credentials.length).padStart(4, '0')}` : null;
     const p = await q(`insert into profiles (role, full_name) values ('student',$1) returning id`, [fullName]);
     const code = randomCode('QMB');
     const pin = randomPin();
     const s = await q(`insert into students (profile_id, student_code, guardian_phone) values ($1,$2,$3) returning id`,
-      [p.id, code, '01000000000']);
+      [p.id, code, guardianPhone]);
     await q(`insert into student_codes (student_id, code, pin_hash) values ($1,$2,$3)`, [s.id, code, hashSecret(pin)]);
     await q(`insert into enrollments (student_id, class_id, academic_year_id) values ($1,$2,$3)`, [s.id, classes[className].id, year.id]);
     students.push({ id: s.id, profileId: p.id, name: fullName, className });
@@ -110,13 +113,11 @@ await dbContext.run({ profileId: null, asOwner: true }, async () => {
   }
 
   // ---------- أولياء الأمور ----------
-  const g1pw = genPassword();
-  staffPasswords['g.mahmoud'] = g1pw;
-  const g1p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password) values ('guardian','محمود عبد الرحمن السيد','g.mahmoud',$1,true) returning id`, [hashSecret(g1pw)]);
+  const g1pw = genPassword(); staffPasswords['g.mahmoud'] = g1pw;
+  const g1p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('guardian','محمود عبد الرحمن السيد','g.mahmoud',$1,'01000001111',true) returning id`, [hashSecret(g1pw)]);
   const g1 = await q(`insert into guardians (profile_id, phone, relation) values ($1,'01000001111','father') returning id`, [g1p.id]);
-  const g2pw = genPassword();
-  staffPasswords['g.samia'] = g2pw;
-  const g2p = await q(`insert into profiles (role, full_name, username, password_hash, must_change_password) values ('guardian','سامية عبد الله محمد','g.samia',$1,true) returning id`, [hashSecret(g2pw)]);
+  const g2pw = genPassword(); staffPasswords['g.samia'] = g2pw;
+  const g2p = await q(`insert into profiles (role, full_name, username, password_hash, phone, must_change_password) values ('guardian','سامية عبد الله محمد','g.samia',$1,'01000002222',true) returning id`, [hashSecret(g2pw)]);
   const g2 = await q(`insert into guardians (profile_id, phone, relation) values ($1,'01000002222','mother') returning id`, [g2p.id]);
   await q(`insert into guardian_students (guardian_id, student_id, relation) values ($1,$2,'father')`, [g1.id, students[0].id]);
   await q(`insert into guardian_students (guardian_id, student_id, relation) values ($1,$2,'father')`, [g1.id, students[4].id]);

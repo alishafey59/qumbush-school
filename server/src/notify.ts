@@ -20,15 +20,22 @@ export async function notify(
   );
 }
 
-/** يرسل إشعارًا لأولياء أمور مجموعة طلاب. */
-export async function notifyGuardiansOf(db: Db, studentIds: string[], n: { type: string; title: string; body?: string; link?: string }) {
-  if (!studentIds.length) return;
+/**
+ * يرسل إشعارًا لأولياء أمور مجموعة طلاب، ويرجّع عدد من أُشعر فعلًا.
+ * القراءة تتم عبر دالة SECURITY DEFINER لأن سياسة RLS على guardian_students
+ * لا تسمح للمدرس، والاستعلام المباشر كان يرجع صفرًا بلا خطأ فيصمت الإشعار.
+ */
+export async function notifyGuardiansOf(
+  db: Db, studentIds: string[], n: { type: string; title: string; body?: string; link?: string }
+): Promise<number> {
+  if (!studentIds.length) return 0;
   const r = await db.query(
-    `select distinct g.profile_id from guardian_students gs join guardians g on g.id = gs.guardian_id
-      where gs.student_id = any($1::uuid[])`,
+    `select guardians_of_students($1::uuid[]) as profile_id`,
     [studentIds]
   );
-  await notify(db, r.rows.map((x: any) => x.profile_id), n);
+  const ids = r.rows.map((x: any) => x.profile_id).filter(Boolean) as string[];
+  await notify(db, ids, n);
+  return ids.length;
 }
 
 export async function notifyStudentsOf(db: Db, studentIds: string[], n: { type: string; title: string; body?: string; link?: string }) {

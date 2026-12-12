@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth, roleLabel, homeFor } from '../lib/auth';
 import {
-  IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook
+  IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook, IconKey
 } from './Icons';
 
 export interface NavItem { to: string; label: string; icon: ReactNode; end?: boolean }
@@ -13,16 +13,21 @@ export const NAV: Record<string, NavItem[]> = {
     { to: '/admin/students', label: 'الطلاب', icon: <IconUsers /> },
     { to: '/admin/staff', label: 'المدرسون وأولياء الأمور', icon: <IconTeacher /> },
     { to: '/admin/grades', label: 'مراجعة الدرجات', icon: <IconChart /> },
+    { to: '/admin/exams', label: 'الامتحانات', icon: <IconBook /> },
+    { to: '/results', label: 'نتيجة الترم', icon: <IconChart /> },
+    { to: '/admin/import', label: 'استيراد الطلاب', icon: <IconUsers /> },
     { to: '/admin/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
     { to: '/admin/files', label: 'الملفات', icon: <IconFile /> },
     { to: '/admin/timetable', label: 'الجدول الدراسي', icon: <IconCalendar /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> },
     { to: '/admin/export', label: 'تصدير التقارير', icon: <IconChart /> },
+    { to: '/admin/recovery', label: 'استعادة الدخول', icon: <IconKey /> },
     { to: '/admin/audit', label: 'سجل العمليات', icon: <IconShield /> },
     { to: '/admin/settings', label: 'الإعدادات', icon: <IconSettings /> }
   ],
   teacher: [
     { to: '/teacher', label: 'لوحة المدرس', icon: <IconHome />, end: true },
+    { to: '/teacher/attendance', label: 'تسجيل الحضور', icon: <IconUsers /> },
     { to: '/teacher/content', label: 'الواجبات والإعلانات', icon: <IconBook /> },
     { to: '/teacher/files', label: 'الملفات', icon: <IconFile /> },
     { to: '/teacher/timetable', label: 'الجدول', icon: <IconCalendar /> },
@@ -31,10 +36,12 @@ export const NAV: Record<string, NavItem[]> = {
   ],
   student: [
     { to: '/student', label: 'صفحتي', icon: <IconHome />, end: true },
+    { to: '/results', label: 'نتيجتي', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
   ],
   guardian: [
     { to: '/guardian', label: 'متابعة الأبناء', icon: <IconHome />, end: true },
+    { to: '/results', label: 'النتيجة', icon: <IconChart /> },
     { to: '/messages', label: 'الرسائل', icon: <IconBell /> }
   ]
 };
@@ -125,13 +132,6 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
           </div>
         </header>
 
-        {user.mustChangePassword && (
-          <div className="mx-auto w-full max-w-6xl px-4 pt-3 sm:px-6">
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-[11px] font-bold text-amber-800">
-              هذه كلمة مرور مبدئية. شاشة تغيير كلمة المرور لم تُبنَ بعد — اطلب من الإدارة تغييرها من إعدادات الحساب قبل الاستخدام الفعلي.
-            </div>
-          </div>
-        )}
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 pb-24 lg:pb-10">{children}</main>
 
         <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-line bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">

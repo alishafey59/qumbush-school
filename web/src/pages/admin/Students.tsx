@@ -17,7 +17,7 @@ export default function AdminStudents() {
   const [classId, setClassId] = useState('');
   const [status, setStatus] = useState('');
   const [sort, setSort] = useState('name');
-  const [reveal, setReveal] = useState<Record<string, boolean>>({});
+  const [reveal, setReveal] = useState<Record<string, string>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [creds, setCreds] = useState<{ code: string; pin: string; name: string } | null>(null);
   const [toast, setToast] = useState('');
@@ -52,6 +52,13 @@ export default function AdminStudents() {
     } finally { setBusy(false); }
   };
 
+  const showCode = async (s: Student) => {
+    try {
+      const res = await api.post<{ code: string }>(`/admin/students/${s.id}/reveal-code`);
+      setReveal((r) => ({ ...r, [s.id]: res.code }));
+    } catch (e: any) { setToast(e.message ?? 'تعذّر كشف الكود'); }
+  };
+
   const reissue = async (s: Student) => {
     if (!confirm(`إعادة إصدار كود جديد للطالب «${s.full_name}»؟ الكود القديم سيتوقف فورًا.`)) return;
     try {
@@ -76,7 +83,7 @@ export default function AdminStudents() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="relative">
             <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink/30"><IconSearch size={16} /></span>
-            <input className="input pr-9" placeholder="ابحث بالاسم أو الكود…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input className="input pr-9" placeholder="ابحث باسم الطالب (أو الكود)…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <Select value={classId} onChange={setClassId} placeholder="كل الفصول"
             options={(data?.classes ?? []).map((c) => ({ value: c.id, label: `فصل ${c.name}` }))} />
@@ -113,11 +120,13 @@ export default function AdminStudents() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <code dir="ltr" className="rounded-lg bg-paper px-2 py-1 text-[11px] font-bold">
-                          {reveal[s.id] ? s.student_code : '••••-••••-•••'}
+                          {reveal[s.id] ?? s.student_code}
                         </code>
-                        <button onClick={() => setReveal((r) => ({ ...r, [s.id]: !r[s.id] }))} className="text-[11px] font-bold text-brand-600 hover:underline">
-                          {reveal[s.id] ? 'إخفاء' : 'إظهار'}
-                        </button>
+                        {!reveal[s.id] && (
+                          <button onClick={() => showCode(s)} className="text-[11px] font-bold text-brand-600 hover:underline">
+                            إظهار (يُسجَّل)
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-ink/60">{s.class_name ?? '—'}</td>

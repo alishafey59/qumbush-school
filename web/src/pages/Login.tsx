@@ -95,7 +95,10 @@ export default function Login() {
             </button>
           </form>
 
-          <p className="mt-6 text-center text-xs text-ink/40">
+          <p className="mt-6 text-center text-xs">
+            <Link to="/forgot" className="font-bold text-brand-600 hover:underline">نسيت بيانات الدخول؟</Link>
+          </p>
+          <p className="mt-3 text-center text-xs text-ink/40">
             <Link to="/" className="hover:text-brand-600">العودة للصفحة الرئيسية</Link>
           </p>
         </div>

@@ -10,6 +10,11 @@ import AdminGrades from './pages/admin/Grades';
 import AdminAudit from './pages/admin/Audit';
 import AdminSettings from './pages/admin/Settings';
 import TeacherDashboard from './pages/teacher/Dashboard';
+import TeacherAttendance from './pages/teacher/Attendance';
+import TeacherGradeEntry from './pages/teacher/GradeEntry';
+import AdminExams from './pages/admin/Exams';
+import AdminImport from './pages/admin/Import';
+import ResultsPage from './pages/shared/Results';
 import StudentDashboard from './pages/student/Dashboard';
 import GuardianDashboard from './pages/guardian/Dashboard';
 import ChangePassword from './pages/ChangePassword';
@@ -18,6 +23,8 @@ import FilesPage from './pages/shared/Files';
 import TimetablePage from './pages/shared/Timetable';
 import ExportPage from './pages/shared/Export';
 import MessagesPage from './pages/shared/Messages';
+import Forgot from './pages/Forgot';
+import AdminRecovery from './pages/admin/Recovery';
 
 function Guard({ role, children }: { role: Role; children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -41,19 +48,25 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={!loading && user ? <Navigate to={homeFor(user.role)} replace /> : <Login />} />
+      <Route path="/forgot" element={<Forgot />} />
 
       <Route path="/admin" element={<Guard role="admin"><AdminDashboard /></Guard>} />
       <Route path="/admin/students" element={<Guard role="admin"><AdminStudents /></Guard>} />
       <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
       <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
+      <Route path="/admin/exams" element={<Guard role="admin"><AdminExams /></Guard>} />
+      <Route path="/admin/import" element={<Guard role="admin"><AdminImport /></Guard>} />
       <Route path="/admin/content" element={<Guard role="admin"><ContentPage /></Guard>} />
       <Route path="/admin/files" element={<Guard role="admin"><FilesPage /></Guard>} />
       <Route path="/admin/timetable" element={<Guard role="admin"><TimetablePage /></Guard>} />
       <Route path="/admin/export" element={<Guard role="admin"><ExportPage /></Guard>} />
+      <Route path="/admin/recovery" element={<Guard role="admin"><AdminRecovery /></Guard>} />
       <Route path="/admin/audit" element={<Guard role="admin"><AdminAudit /></Guard>} />
       <Route path="/admin/settings" element={<Guard role="admin"><AdminSettings /></Guard>} />
 
       <Route path="/teacher" element={<Guard role="teacher"><TeacherDashboard /></Guard>} />
+      <Route path="/teacher/attendance" element={<Guard role="teacher"><TeacherAttendance /></Guard>} />
+      <Route path="/teacher/exams/:examId/grades" element={<Guard role="teacher"><TeacherGradeEntry /></Guard>} />
       <Route path="/teacher/content" element={<Guard role="teacher"><ContentPage /></Guard>} />
       <Route path="/teacher/files" element={<Guard role="teacher"><FilesPage /></Guard>} />
       <Route path="/teacher/timetable" element={<Guard role="teacher"><TimetablePage /></Guard>} />
@@ -61,6 +74,7 @@ export default function App() {
       <Route path="/student" element={<Guard role="student"><StudentDashboard /></Guard>} />
       <Route path="/guardian" element={<Guard role="guardian"><GuardianDashboard /></Guard>} />
 
+      <Route path="/results" element={<Guard role={user?.role ?? 'student'}><ResultsPage /></Guard>} />
       <Route path="/messages" element={<Guard role={user?.role ?? 'student'}><MessagesPage /></Guard>} />
 
       <Route path="*" element={<NotFound />} />

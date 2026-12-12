@@ -6,7 +6,9 @@ import { requireRole, type SessionUser } from '../auth.js';
 import { logAudit } from '../audit.js';
 import { teacherAssignments, teacherCanAccessClass, teacherCanAccessClassSubject } from '../permissions.js';
 import { notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
-import { todayInCairo } from '../time.js';
+import { nowInCairo, todayInCairo } from '../time.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function assertExamAccess(db: Db, user: SessionUser, examId: string) {
   const q = await db.query(
@@ -102,7 +104,7 @@ export function teacherRoutes(db: Db): Router {
       throw forbidden('هذا الفصل ليس من فصولك');
     }
     const rows = await db.query(
-      `select s.id, p.full_name, s.student_code,
+      `select s.id, p.full_name, s.student_code, s.guardian_phone,
               (select count(*)::int from attendance a where a.student_id=s.id and a.status='absent') as absences
          from enrollments e join students s on s.id=e.student_id join profiles p on p.id=s.profile_id
         where e.class_id=$1 and e.status='active' and s.status='active'
@@ -197,23 +199,69 @@ export function teacherRoutes(db: Db): Router {
     ok(res, { saved: body.data.grades.length, submitted: body.data.action === 'submit' });
   }));
 
+  /** حصص اليوم من جدول المدرس + إسناداته، لتعبئة شاشة الحضور تلقائيًا. */
+  r.get('/attendance/context', wrap(async (req, res) => {
+    const user = requireRole(req, 'teacher');
+    const now = nowInCairo();
+    const [slots, assignments] = await Promise.all([
+      db.query(
+        `select ts.id, ts.class_id, c.name as class_name, ts.subject_id, s.name as subject_name,
+                ts.period_no, ts.starts_at::text as starts_at, ts.ends_at::text as ends_at
+           from timetable_slots ts
+           join classes c on c.id = ts.class_id
+           join subjects s on s.id = ts.subject_id
+          where ts.teacher_id = $1 and ts.day_of_week = $2
+          order by ts.period_no`,
+        [user.teacherId, now.dayOfWeek]
+      ),
+      teacherAssignments(db, user.teacherId!)
+    ]);
+    const current = slots.rows.find(
+      (s: any) => now.time >= s.starts_at.slice(0, 5) && now.time < s.ends_at.slice(0, 5)
+    ) ?? null;
+    const next = slots.rows.find((s: any) => now.time < s.starts_at.slice(0, 5)) ?? null;
+    ok(res, {
+      date: now.date, time: now.time, dayOfWeek: now.dayOfWeek,
+      slots: slots.rows, assignments,
+      current: current, next: next
+    });
+  }));
+
   r.get('/attendance', wrap(async (req, res) => {
     const user = requireRole(req, 'teacher');
     const classId = String(req.query.classId ?? '');
     const subjectId = String(req.query.subjectId ?? '');
     const date = String(req.query.date ?? todayInCairo());
-    if (!classId || !subjectId) throw badRequest('الفصل والمادة مطلوبان');
+    const sessionNo = Number(req.query.sessionNo ?? 1);
+    if (!UUID.test(classId) || !UUID.test(subjectId)) throw badRequest('الفصل والمادة مطلوبان');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw badRequest('التاريخ غير صحيح');
     if (!(await teacherCanAccessClassSubject(db, user.teacherId!, classId, subjectId))) throw forbidden('هذه المادة ليست من موادك في هذا الفصل');
+    // أرقام المعاملات كانت مخطئة ($3/$4/$5 مع أربعة معاملات فقط) فكان الاستعلام يرد 500.
     const students = await db.query(
       `select s.id, p.full_name, s.student_code,
               a.status, a.session_no, a.recorded_at
-         from enrollments e join students s on s.id=e.student_id join profiles p on p.id=s.profile_id
-         left join attendance a on a.student_id=s.id and a.subject_id=$3 and a.attendance_date=$4 and a.session_no=$5
-        where e.class_id=$1 and e.status='active' and s.status='active'
+         from enrollments e
+         join students s on s.id = e.student_id
+         join profiles p on p.id = s.profile_id
+         left join attendance a on a.student_id = s.id and a.subject_id = $2
+                               and a.attendance_date = $3 and a.session_no = $4
+        where e.class_id = $1 and e.status = 'active' and s.status = 'active'
         order by p.full_name`,
-      [classId, subjectId, date, Number(req.query.sessionNo ?? 1)]
+      [classId, subjectId, date, sessionNo]
     );
-    ok(res, { date, sessionNo: Number(req.query.sessionNo ?? 1), students: students.rows });
+    const contacts = await db.query(
+      `select student_id, phone, guardian_name from student_guardian_contacts($1::uuid[])`,
+      [students.rows.map((r: any) => r.id)]
+    );
+    const byStudent = new Map(contacts.rows.map((c: any) => [c.student_id, c]));
+    ok(res, {
+      date, sessionNo,
+      students: students.rows.map((r: any) => ({
+        ...r,
+        phone: (byStudent.get(r.id) as any)?.phone ?? null,
+        guardian_name: (byStudent.get(r.id) as any)?.guardian_name ?? null
+      }))
+    });
   }));
 
   r.post('/attendance', wrap(async (req, res) => {
@@ -241,7 +289,18 @@ export function teacherRoutes(db: Db): Router {
     const termId = currentTerm.rows[0]?.id ?? null;
     const yearId = currentTerm.rows[0]?.academic_year_id ?? null;
 
+    // الغياب المُبلَّغ عنه فقط هو الجديد: إعادة حفظ نفس الحصة لا ترسل إشعارًا مكررًا
+    const newlyAbsent: string[] = [];
     await db.tx(async (tx) => {
+      const before = await tx.query(
+        `select student_id, status from attendance
+          where subject_id=$1 and attendance_date=$2 and session_no=$3 and student_id = any($4::uuid[])`,
+        [subjectId, date, sessionNo, entries.map((e) => e.studentId)]
+      );
+      const prev = new Map(before.rows.map((r: any) => [r.student_id, r.status]));
+      for (const e of entries) {
+        if (e.status === 'absent' && prev.get(e.studentId) !== 'absent') newlyAbsent.push(e.studentId);
+      }
       for (const e of entries) {
         await tx.query(
           `insert into attendance (class_id, subject_id, student_id, attendance_date, session_no, status, recorded_by, term_id, academic_year_id)
@@ -256,15 +315,30 @@ export function teacherRoutes(db: Db): Router {
     const absent = entries.filter((e) => e.status === 'absent').map((e) => e.studentId);
     await logAudit(db, {
       actorId: user.id, actorRole: 'teacher', action: 'attendance.saved', entityType: 'class', entityId: classId,
-      ip: (req as any).ip, details: { date, sessionNo, count: entries.length, absent: absent.length }
+      ip: (req as any).ip, details: { date, sessionNo, count: entries.length, absent: absent.length, newlyAbsent: newlyAbsent.length }
     });
-    // الإشعار يُرسل فقط بعد نجاح الحفظ
-    if (absent.length) {
-      await notifyGuardiansOf(db, absent, {
-        type: 'absence', title: 'تسجيل غياب', body: `تم تسجيل غياب ابنكم في حصة بتاريخ ${date}.`, link: '/guardian'
+    const subject = await db.query(`select s.name, c.name as class_name from subjects s, classes c where s.id=$1 and c.id=$2`, [subjectId, classId]);
+    const subjectName = subject.rows[0]?.name ?? '';
+    // الإشعار يُرسل فقط بعد نجاح الحفظ، وللغائب الجديد فقط
+    let notified = 0;
+    if (newlyAbsent.length) {
+      notified = await notifyGuardiansOf(db, newlyAbsent, {
+        type: 'absence', title: 'تسجيل غياب',
+        body: `تم تسجيل غياب ابنكم في حصة ${subjectName} بتاريخ ${date}.`, link: '/guardian'
       });
     }
-    ok(res, { saved: entries.length, absent: absent.length, date, sessionNo });
+    const contacts = absent.length
+      ? await db.query(`select student_id, phone, guardian_name from student_guardian_contacts($1::uuid[])`, [absent])
+      : { rows: [] as any[] };
+    const byStudent = new Map(contacts.rows.map((c: any) => [c.student_id, c]));
+    ok(res, {
+      saved: entries.length, absent: absent.length, notified, newlyAbsent: newlyAbsent.length, date, sessionNo,
+      subject: subjectName, className: subject.rows[0]?.class_name ?? '',
+      absentStudents: absent.map((id) => {
+        const c: any = byStudent.get(id);
+        return { studentId: id, phone: c?.phone ?? null, guardianName: c?.guardian_name ?? null };
+      })
+    });
   }));
 
   r.get('/subjects', wrap(async (req, res) => {

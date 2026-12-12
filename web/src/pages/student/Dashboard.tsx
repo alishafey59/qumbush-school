@@ -1,12 +1,15 @@
 import { Layout } from '../../components/Layout';
 import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Badge } from '../../components/ui';
 import { Donut } from '../../components/Charts';
+import { useState } from 'react';
 import { useFetch } from '../../lib/useFetch';
+import { api } from '../../lib/api';
+import { Field, Toast } from '../../components/ui';
 import { num, pct, date, dateTime, DAYS, statusTone } from '../../lib/format';
 import { IconBell } from '../../components/Icons';
 
 interface Resp {
-  student: { full_name?: string; student_code: string; class_name: string | null; grade_level: number | null; academic_year: string | null; term_name: string | null };
+  student: { full_name?: string; student_code: string; guardian_phone: string | null; class_name: string | null; grade_level: number | null; academic_year: string | null; term_name: string | null };
   grades: { id: string; title: string; subject_name: string; max_score: number; score: number | null; pct: number | null; published_at: string }[];
   attendance: { present: number; absent: number; late: number; excused: number; total: number; rate: number };
   assignments: { id: string; title: string; description: string | null; due_at: string | null; subject_name: string }[];
@@ -17,6 +20,20 @@ interface Resp {
 
 export default function StudentDashboard() {
   const { data, loading, error, reload } = useFetch<Resp>('/student/dashboard');
+  const [phone, setPhone] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState('');
+
+  const savePhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.patch('/student/guardian-phone', { phone: phone?.trim() || null });
+      setToast('تم حفظ رقم ولي الأمر');
+      await reload();
+    } catch (e2: any) { setToast(e2.message ?? 'تعذّر الحفظ'); }
+    finally { setBusy(false); }
+  };
   if (loading) return <Layout title="صفحتي"><Spinner /></Layout>;
   if (error) return <Layout title="صفحتي"><ErrorBox message={error} onRetry={reload} /></Layout>;
   if (!data) return null;
@@ -108,6 +125,19 @@ export default function StudentDashboard() {
           </Card>
         </div>
 
+        <Card className="card-pad">
+          <SectionTitle title="رقم ولي الأمر" hint="يبقى في ملفك ليتواصل المدرس مع أسرتك عند الحاجة. ليس وسيلة دخول، ولا يظهر لطلاب آخرين." />
+          <form onSubmit={savePhone} className="flex flex-wrap items-end gap-3">
+            <div className="min-w-[220px] flex-1">
+              <Field label="رقم التليفون">
+                <input className="input" dir="ltr" inputMode="tel" placeholder="01xxxxxxxxx"
+                  defaultValue={s.guardian_phone ?? ''} onChange={(e) => setPhone(e.target.value)} />
+              </Field>
+            </div>
+            <button className="btn-primary" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ'}</button>
+          </form>
+        </Card>
+
         <div className="grid gap-4 lg:grid-cols-2">
           <Card className="card-pad">
             <SectionTitle title="إعلانات المدرسة" />
@@ -143,6 +173,7 @@ export default function StudentDashboard() {
           </Card>
         </div>
       </div>
+      {toast && <Toast message={toast} onDone={() => setToast('')} />}
     </Layout>
   );
 }

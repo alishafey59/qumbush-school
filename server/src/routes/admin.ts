@@ -1,10 +1,12 @@
 import { Router } from 'express';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
 import { badRequest, notFound, ok, wrap } from '../http.js';
 import { requireRole, type SessionUser } from '../auth.js';
 import { hashSecret, randomCode, randomPin } from '../password.js';
 import { logAudit } from '../audit.js';
+import { termResults } from '../results.js';
 import { getSettings, setSetting, DEFAULT_SETTINGS } from '../settings.js';
 import { notify, notifyGuardiansOf, notifyStudentsOf } from '../notify.js';
 
@@ -17,6 +19,37 @@ async function uniqueStudentCode(db: Db): Promise<string> {
     if (!exists.rows.length) return code;
   }
   throw new Error('تعذّر توليد كود فريد');
+}
+
+async function createStudentRecord(
+  db: Db,
+  actorId: string,
+  input: { fullName: string; classId: string; birthDate?: string | null; guardianPhone?: string | null; phone?: string | null }
+) {
+  const cls = await db.query('select id, academic_year_id from classes where id = $1', [input.classId]);
+  if (!cls.rows[0]) throw badRequest('الفصل غير موجود');
+  const code = await uniqueStudentCode(db);
+  const pin = randomPin();
+  const created = await db.tx(async (tx) => {
+    const p = await tx.query(
+      `insert into profiles (role, full_name, must_change_password, phone) values ('student', $1, false, $2) returning id`,
+      [input.fullName, input.phone ? input.phone.replace(/[^\d+]/g, '') : null]
+    );
+    const profileId = p.rows[0].id;
+    const s = await tx.query(
+      `insert into students (profile_id, student_code, birth_date, guardian_phone) values ($1,$2,$3,$4) returning id`,
+      [profileId, code, input.birthDate || null, input.guardianPhone || null]
+    );
+    const studentId = s.rows[0].id;
+    await tx.query(`insert into student_codes (student_id, code, pin_hash, issued_by) values ($1,$2,$3,$4)`, [
+      studentId, code, hashSecret(pin), actorId
+    ]);
+    await tx.query(`insert into enrollments (student_id, class_id, academic_year_id) values ($1,$2,$3)`, [
+      studentId, input.classId, cls.rows[0].academic_year_id
+    ]);
+    return { studentId, profileId };
+  });
+  return { studentId: created.studentId, code, pin };
 }
 
 export function adminRoutes(db: Db): Router {
@@ -34,13 +67,17 @@ export function adminRoutes(db: Db): Router {
             (select count(*)::int from classes where is_active) as classes,
             (select count(*)::int from subjects where is_active) as subjects,
             (select count(*)::int from guardians) as guardians,
-            (select count(*)::int from profiles where is_active) as active_accounts`),
-        db.query(`select status, count(*)::int as n from attendance where attendance_date >= current_date - interval '30 days' group by status`),
+            (select count(*)::int from profiles where is_active) as active_accounts,
+            (select count(*)::int from students s
+              where s.status='active'
+                and coalesce(btrim(s.guardian_phone),'') = ''
+                and not exists (select 1 from guardian_students gs where gs.student_id = s.id)) as students_without_guardian_phone`),
+        db.query(`select status, count(*)::int as n from attendance where attendance_date >= (now() at time zone 'Africa/Cairo')::date - interval '30 days' group by status`),
         db.query(`select c.name as class_name, count(*)::int as total,
                          sum(case when a.status in ('present','late') then 1 else 0 end)::int as attended,
                          round((100.0 * sum(case when a.status in ('present','late') then 1 else 0 end) / greatest(count(*),1))::numeric, 1)::float8 as rate
                     from attendance a join classes c on c.id = a.class_id
-                   where a.attendance_date >= current_date - interval '30 days'
+                   where a.attendance_date >= (now() at time zone 'Africa/Cairo')::date - interval '30 days'
                    group by c.name order by c.name`),
         db.query(`select status, count(*)::int as n from grades group by status`),
         db.query(`select e.id as exam_id, e.title, s.name as subject_name, c.name as class_name,
@@ -108,6 +145,23 @@ export function adminRoutes(db: Db): Router {
   }));
 
   // ---------------- الطلاب ----------------
+  const maskCode = (code: string) => {
+    const parts = String(code ?? '').split('-');
+    return parts.length >= 2 ? `${parts[0]}-••••-${parts[parts.length - 1].slice(-2)}` : '••••';
+  };
+
+  /** كشف كود طالب — يُسجَّل في سجل العمليات باسم من كشفه */
+  r.post('/students/:id/reveal-code', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const row = (await db.query(`select id, student_code from students where id = $1`, [req.params.id])).rows[0];
+    if (!row) throw notFound('الطالب غير موجود');
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'student.code_revealed',
+      entityType: 'student', entityId: row.id, ip: (req as any).ip
+    });
+    ok(res, { code: row.student_code });
+  }));
+
   r.get('/students', wrap(async (req, res) => {
     const q = String((req.query.q as string) ?? '').trim();
     const classId = (req.query.classId as string) || null;
@@ -135,7 +189,10 @@ export function adminRoutes(db: Db): Router {
       [q, classId, status]
     );
     const classes = await db.query(`select id, name, grade_level from classes where is_active order by name`);
-    ok(res, { students: rows.rows, classes: classes.rows });
+    ok(res, {
+      students: rows.rows.map((x: any) => ({ ...x, student_code: maskCode(x.student_code) })),
+      classes: classes.rows
+    });
   }));
 
   r.post('/students', wrap(async (req, res) => {
@@ -144,10 +201,11 @@ export function adminRoutes(db: Db): Router {
       fullName: z.string().trim().min(3).max(120),
       classId: z.string().uuid(),
       birthDate: z.string().optional().nullable(),
-      guardianPhone: z.string().trim().max(30).optional().nullable()
+      guardianPhone: z.string().trim().max(30).optional().nullable(),
+      phone: z.string().trim().max(30).optional().nullable()
     }).safeParse(req.body);
     if (!body.success) throw badRequest('بيانات الطالب غير مكتملة: الاسم (3 أحرف على الأقل) والفصل مطلوبان');
-    const { fullName, classId, birthDate, guardianPhone } = body.data;
+    const { fullName, classId, birthDate, guardianPhone, phone } = body.data;
 
     const cls = await db.query('select id, academic_year_id from classes where id = $1', [classId]);
     if (!cls.rows[0]) throw badRequest('الفصل غير موجود');
@@ -156,8 +214,8 @@ export function adminRoutes(db: Db): Router {
 
     const created = await db.tx(async (tx) => {
       const p = await tx.query(
-        `insert into profiles (role, full_name, must_change_password) values ('student', $1, false) returning id`,
-        [fullName]
+        `insert into profiles (role, full_name, must_change_password, phone) values ('student', $1, false, $2) returning id`,
+        [fullName, phone ? phone.replace(/[^\d+]/g, '') : null]
       );
       const profileId = p.rows[0].id;
       const s = await tx.query(
@@ -180,6 +238,47 @@ export function adminRoutes(db: Db): Router {
       entityId: created.studentId, ip: (req as any).ip, details: { fullName, classId }
     });
     ok(res, { studentId: created.studentId, credentials: { code, pin }, note: 'الرقم السري يظهر مرة واحدة فقط. سلّمه للطالب أو ولي أمره.' }, 201);
+  }));
+
+  r.post('/students/import', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({
+      classId: z.string().uuid(),
+      csv: z.string().min(1).max(20000)
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest('الفصل وقائمة الطلاب مطلوبان');
+    const cls = await db.query('select id, name from classes where id = $1', [body.data.classId]);
+    if (!cls.rows[0]) throw badRequest('الفصل غير موجود');
+
+    const lines = body.data.csv.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const created: { fullName: string; code: string; pin: string }[] = [];
+    const skipped: { line: string; reason: string }[] = [];
+    for (const [i, line] of lines.entries()) {
+      const parts = line.split(/[,\t;]/).map((x) => x.trim());
+      const name = parts[0] ?? '';
+      const guardianPhone = parts[1] ?? '';
+      if (i === 0 && /^(الاسم|اسم|name)/i.test(name)) continue; // رأس أعمدة من إكسل
+      if (name.length < 3) { skipped.push({ line, reason: 'اسم أقل من ٣ أحرف' }); continue; }
+      if (created.length >= 200) { skipped.push({ line, reason: 'الحد ٢٠٠ طالب في المرة' }); continue; }
+      const dup = await db.query(
+        `select 1 from students s join profiles p on p.id = s.profile_id
+           join enrollments e on e.student_id = s.id and e.status='active'
+          where e.class_id = $1 and p.full_name = $2`,
+        [body.data.classId, name]
+      );
+      if (dup.rows.length) { skipped.push({ line, reason: 'الطالب موجود بالفعل في هذا الفصل' }); continue; }
+      const r = await createStudentRecord(db, user.id, { fullName: name, classId: body.data.classId, guardianPhone: guardianPhone || null });
+      created.push({ fullName: name, code: r.code, pin: r.pin });
+    }
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'students.imported', entityType: 'class',
+      entityId: body.data.classId, ip: (req as any).ip,
+      details: { created: created.length, skipped: skipped.length }
+    });
+    ok(res, {
+      className: cls.rows[0].name, created, skipped,
+      note: 'الأرقام السرية تظهر مرة واحدة فقط. اطبع الكشف وسلّمه للطلاب.'
+    }, 201);
   }));
 
   r.post('/students/:id/reissue-code', wrap(async (req, res) => {
@@ -268,6 +367,9 @@ export function adminRoutes(db: Db): Router {
       const t = await tx.query(`insert into teachers (profile_id, employee_no, phone) values ($1,$2,$3) returning id`, [
         p.rows[0].id, employeeNo, body.data.phone || null
       ]);
+      if (body.data.phone) {
+        await tx.query(`update profiles set phone = $2 where id = $1`, [p.rows[0].id, body.data.phone.replace(/[^\d+]/g, '')]);
+      }
       return { profileId: p.rows[0].id, teacherId: t.rows[0].id };
     });
     await logAudit(db, {
@@ -298,6 +400,7 @@ export function adminRoutes(db: Db): Router {
       const g = await tx.query(`insert into guardians (profile_id, phone, relation) values ($1,$2,$3) returning id`, [
         p.rows[0].id, body.data.phone, body.data.relation
       ]);
+      await tx.query(`update profiles set phone = $2 where id = $1`, [p.rows[0].id, body.data.phone.replace(/[^\d+]/g, '')]);
       for (const sid of body.data.studentIds) {
         await tx.query(
           `insert into guardian_students (guardian_id, student_id, relation, verified_by) values ($1,$2,$3,$4)
@@ -368,6 +471,153 @@ export function adminRoutes(db: Db): Router {
     );
     await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'subject.created', entityType: 'subject', entityId: created.rows[0].id, details: body.data });
     ok(res, created.rows[0], 201);
+  }));
+
+  // ---------------- نتيجة الترم ----------------
+  r.get('/results', wrap(async (req, res) => {
+    const classId = String(req.query.classId ?? '');
+    if (!classId) throw badRequest('الفصل مطلوب');
+    const termId = req.query.termId ? String(req.query.termId) : null;
+    const data = await termResults(db, classId, termId);
+    const cls = await db.query(`select id, name from classes where id=$1`, [classId]);
+    if (!cls.rows[0]) throw badRequest('الفصل غير موجود');
+    ok(res, { className: cls.rows[0].name, ...data });
+  }));
+
+  r.get('/results/:studentId', wrap(async (req, res) => {
+    const s = await db.query(
+      `select s.id, e.class_id from students s
+         join enrollments e on e.student_id = s.id and e.status='active'
+        where s.id = $1 limit 1`, [req.params.studentId]);
+    if (!s.rows[0]) throw notFound('الطالب غير موجود');
+    const termId = req.query.termId ? String(req.query.termId) : null;
+    const data = await termResults(db, s.rows[0].class_id, termId);
+    const row = data.students.find((x) => x.student_id === req.params.studentId);
+    if (!row) throw notFound('لا توجد نتيجة لهذا الطالب في الترم الحالي');
+    ok(res, { term: data.term, student: row });
+  }));
+
+  // ---------------- الامتحانات وإسناد المدرس ----------------
+  r.get('/exams', wrap(async (_req, res) => {
+    const rows = await db.query(
+      `select e.id, e.title, e.max_score::float8 as max_score, e.weight::float8 as weight, e.exam_date, e.status,
+              e.created_at, s.name as subject_name, c.name as class_name,
+              tp.full_name as teacher_name, t.id as teacher_id,
+              count(g.id)::int as graded
+         from exams e
+         join subjects s on s.id = e.subject_id
+         join classes c on c.id = e.class_id
+         left join teachers t on t.id = e.teacher_id
+         left join profiles tp on tp.id = t.profile_id
+         left join grades g on g.exam_id = e.id
+        group by e.id, s.name, c.name, tp.full_name, t.id
+        order by e.created_at desc limit 100`
+    );
+    ok(res, { exams: rows.rows });
+  }));
+
+  r.post('/exams', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({
+      title: z.string().trim().min(2).max(120),
+      classId: z.string().uuid(),
+      subjectId: z.string().uuid(),
+      teacherId: z.string().uuid().optional().nullable(),
+      maxScore: z.coerce.number().positive().max(1000),
+      weight: z.coerce.number().positive().max(100).optional(),
+      examDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      termId: z.string().uuid().optional().nullable()
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest(body.error.issues[0]?.message ?? 'بيانات الامتحان غير مكتملة');
+    const d = body.data;
+    const term = d.termId
+      ? await db.query(`select id from terms where id=$1`, [d.termId])
+      : await db.query(`select id from terms where is_current limit 1`);
+    if (!term.rows[0]) throw badRequest('لا يوجد ترم دراسي حالي. أضف ترمًا أولًا.');
+    const exists = await db.query(`select 1 from classes c, subjects s where c.id=$1 and s.id=$2`, [d.classId, d.subjectId]);
+    if (!exists.rows.length) throw badRequest('الفصل أو المادة غير موجودة');
+
+    const created = await db.tx(async (tx) => {
+      let assignmentCreated = false;
+      if (d.teacherId) {
+        const ta = await tx.query(
+          `select 1 from teacher_assignments where teacher_id=$1 and class_id=$2 and subject_id=$3`,
+          [d.teacherId, d.classId, d.subjectId]
+        );
+        if (!ta.rows.length) {
+          // الإسناد شرط لظهور الامتحان للمدرس وإدخال درجاته
+          const year = await tx.query(`select academic_year_id from classes where id=$1`, [d.classId]);
+          await tx.query(
+            `insert into teacher_assignments (teacher_id, subject_id, class_id, academic_year_id) values ($1,$2,$3,$4)
+             on conflict do nothing`,
+            [d.teacherId, d.subjectId, d.classId, year.rows[0]?.academic_year_id ?? null]
+          );
+          assignmentCreated = true;
+        }
+      }
+      const exam = await tx.query(
+        `insert into exams (title, subject_id, class_id, term_id, teacher_id, max_score, weight, exam_date, created_by)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+        [d.title, d.subjectId, d.classId, term.rows[0].id, d.teacherId || null, d.maxScore, d.weight ?? 1, d.examDate || null, user.id]
+      );
+      return { examId: exam.rows[0].id, assignmentCreated };
+    });
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'exam.created', entityType: 'exam',
+      entityId: created.examId, ip: (req as any).ip, details: { title: d.title, classId: d.classId, subjectId: d.subjectId }
+    });
+    ok(res, created, 201);
+  }));
+
+  r.get('/assignments', wrap(async (_req, res) => {
+    const rows = await db.query(
+      `select ta.id, ta.teacher_id, ta.class_id, ta.subject_id,
+              p.full_name as teacher_name, c.name as class_name, s.name as subject_name
+         from teacher_assignments ta
+         join teachers t on t.id = ta.teacher_id
+         join profiles p on p.id = t.profile_id
+         join classes c on c.id = ta.class_id
+         join subjects s on s.id = ta.subject_id
+        order by p.full_name, c.name, s.name`
+    );
+    ok(res, { assignments: rows.rows });
+  }));
+
+  r.post('/assignments', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({
+      teacherId: z.string().uuid(),
+      classId: z.string().uuid(),
+      subjectId: z.string().uuid()
+    }).safeParse(req.body);
+    if (!body.success) throw badRequest('المدرس والفصل والمادة مطلوبون');
+    const year = await db.query(`select academic_year_id from classes where id=$1`, [body.data.classId]);
+    if (!year.rows[0]) throw badRequest('الفصل غير موجود');
+    const dup = await db.query(
+      `select 1 from teacher_assignments where teacher_id=$1 and class_id=$2 and subject_id=$3`,
+      [body.data.teacherId, body.data.classId, body.data.subjectId]
+    );
+    if (dup.rows.length) throw badRequest('هذا الإسناد موجود بالفعل', 'duplicate_assignment');
+    const created = await db.query(
+      `insert into teacher_assignments (teacher_id, subject_id, class_id, academic_year_id) values ($1,$2,$3,$4) returning id`,
+      [body.data.teacherId, body.data.subjectId, body.data.classId, year.rows[0].academic_year_id]
+    );
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'assignment.created', entityType: 'teacher',
+      entityId: body.data.teacherId, ip: (req as any).ip, details: body.data
+    });
+    ok(res, created.rows[0], 201);
+  }));
+
+  r.delete('/assignments/:id', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const del = await db.query(`delete from teacher_assignments where id=$1 returning teacher_id, class_id, subject_id`, [req.params.id]);
+    if (!del.rows[0]) throw notFound('الإسناد غير موجود');
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'assignment.deleted', entityType: 'teacher',
+      entityId: del.rows[0].teacher_id, ip: (req as any).ip, details: del.rows[0]
+    });
+    ok(res, { deleted: true });
   }));
 
   // ---------------- مراجعة الدرجات ----------------
@@ -487,6 +737,116 @@ export function adminRoutes(db: Db): Router {
     );
     const actions = await db.query(`select action, count(*)::int as n from audit_logs group by action order by n desc`);
     ok(res, { logs: rows.rows, actions: actions.rows });
+  }));
+
+  // ---------------- استعادة الدخول ----------------
+  const maskIdentifier = (kind: string, value: string) => {
+    if (kind === 'phone') return value.length <= 4 ? '••••' : '•'.repeat(value.length - 4) + value.slice(-4);
+    const parts = value.split('-');
+    return parts.length >= 2 ? `${parts[0]}-••••-${parts[parts.length - 1].slice(-2)}` : `••••${value.slice(-2)}`;
+  };
+
+  r.get('/recovery', wrap(async (_req, res) => {
+    // سياسة الاحتفاظ: تُغلق الطلبات المنتهية وتُحذف القديمة مع الـIP وuser-agent
+    await db.query('select purge_recovery()');
+    const rows = await db.query(
+      `select rr.id, rr.identifier_kind, rr.identifier_value, rr.status, rr.requested_at,
+              rr.handled_at, rr.note, rr.user_agent, rr.ip, rr.attempt_count, rr.last_attempt_at, rr.expires_at,
+              p.full_name as resolved_name, p.role as resolved_role, p.phone as resolved_phone,
+              h.full_name as handled_by_name
+         from recovery_requests rr
+         left join profiles p on p.id = rr.profile_id
+         left join profiles h on h.id = rr.handled_by
+        where rr.requested_at >= now() - interval '30 days'
+        order by case when rr.status = 'pending' then 0 else 1 end, rr.requested_at desc
+        limit 100`
+    );
+    const requests = rows.rows.map((x: any) => ({
+      ...x,
+      identifier_full: undefined,
+      identifier_value: maskIdentifier(x.identifier_kind, x.identifier_value)
+    }));
+    ok(res, { requests, pending: requests.filter((x: any) => x.status === 'pending').length });
+  }));
+
+  /** كشف الكود/الرقم الكامل — يُسجَّل في سجل العمليات باسم من كشفه */
+  r.post('/recovery/:id/reveal', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const row = (await db.query(`select id, identifier_kind, identifier_value, profile_id from recovery_requests where id = $1`, [req.params.id])).rows[0];
+    if (!row) throw notFound('الطلب غير موجود');
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'recovery.identifier_revealed',
+      entityType: 'recovery', entityId: row.id, ip: (req as any).ip,
+      details: { kind: row.identifier_kind }
+    });
+    ok(res, { value: row.identifier_value, kind: row.identifier_kind });
+  }));
+
+  r.post('/recovery/:id/approve', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const row = (await db.query(`select * from recovery_requests where id = $1`, [req.params.id])).rows[0];
+    if (!row) throw notFound('الطلب غير موجود');
+    if (row.status !== 'pending') throw badRequest('تمت معالجة هذا الطلب بالفعل');
+    if (!row.profile_id) throw badRequest('لا يوجد حساب مطابق لهذه البيانات. ابحث عن الطالب أو المستخدم وأعد الإصدار يدويًا.');
+
+    const target = (await db.query(`select role, teacher_id, student_id, guardian_id, is_active from profile_contact($1)`, [row.profile_id])).rows[0];
+    if (!target || !target.is_active) throw badRequest('الحساب غير نشط. فعّله أولًا.');
+
+    let credentials: any;
+    if (target.role === 'student') {
+      const code = await uniqueStudentCode(db);
+      const pin = randomPin();
+      await db.tx(async (tx) => {
+        await tx.query(`update student_codes set is_active = false, revoked_at = now() where student_id = $1 and is_active`, [target.student_id]);
+        await tx.query(`insert into student_codes (student_id, code, pin_hash, issued_by) values ($1,$2,$3,$4)`, [
+          target.student_id, code, hashSecret(pin), user.id
+        ]);
+        await tx.query(`update students set student_code = $2 where id = $1`, [target.student_id, code]);
+      });
+      credentials = { kind: 'student', code, pin };
+    } else {
+      const password = randomBytes(9).toString('base64url');
+      await db.query(`update profiles set password_hash = $2, must_change_password = true where id = $1`, [row.profile_id, hashSecret(password)]);
+      credentials = { kind: 'staff', password };
+    }
+
+    // كل الجلسات القديمة تُلغى فورًا
+    await db.query(`update sessions set revoked_at = now() where profile_id = $1 and revoked_at is null`, [row.profile_id]);
+    await db.query(
+      `update recovery_requests set status = 'completed', handled_by = $2, handled_at = now() where id = $1`,
+      [row.id, user.id]
+    );
+    await logAudit(db, {
+      actorId: user.id, actorRole: 'admin', action: 'recovery.approved', entityType: 'profile',
+      entityId: row.profile_id, ip: (req as any).ip,
+      details: { requestId: row.id, kind: row.identifier_kind, role: target.role }
+    });
+    ok(res, { credentials, note: 'تظهر مرة واحدة فقط. سلّمها للمستخدم بعد التحقق من شخصه.' });
+  }));
+
+  r.post('/recovery/:id/reject', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ note: z.string().trim().max(300).optional() }).safeParse(req.body);
+    const upd = await db.query(
+      `update recovery_requests set status = 'rejected', handled_by = $2, handled_at = now(), note = $3
+        where id = $1 and status = 'pending' returning id`,
+      [req.params.id, user.id, body.success ? (body.data.note ?? null) : null]
+    );
+    if (!upd.rows[0]) throw badRequest('لا يمكن رفض هذا الطلب في حالته الحالية');
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'recovery.rejected', entityType: 'recovery', entityId: req.params.id, ip: (req as any).ip });
+    ok(res, { rejected: true });
+  }));
+
+  r.patch('/users/:id/phone', wrap(async (req, res) => {
+    const user = requireRole(req, 'admin');
+    const body = z.object({ phone: z.string().trim().max(30).nullable() }).safeParse(req.body);
+    if (!body.success) throw badRequest('رقم غير صالح');
+    const phone = body.data.phone ? body.data.phone.replace(/[^\d+]/g, '') : null;
+    if (phone && phone.replace(/\D/g, '').length < 8) throw badRequest('رقم التليفون غير مكتمل');
+    const upd = await db.query(`update profiles set phone = $2 where id = $1 returning id`, [req.params.id, phone]);
+    if (!upd.rows[0]) throw notFound('المستخدم غير موجود');
+    await logAudit(db, { actorId: user.id, actorRole: 'admin', action: 'user.phone_updated', entityType: 'profile', entityId: req.params.id, ip: (req as any).ip });
+    ok(res, { phone });
   }));
 
   // ---------------- الإعدادات ----------------

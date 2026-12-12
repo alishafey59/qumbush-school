@@ -3,6 +3,7 @@ import type { Db } from '../db.js';
 import { forbidden, notFound, ok, wrap } from '../http.js';
 import { requireRole } from '../auth.js';
 import { guardianChildren, isGuardianOf } from '../permissions.js';
+import { termResults } from '../results.js';
 
 export function guardianRoutes(db: Db): Router {
   const r = Router();
@@ -36,6 +37,21 @@ export function guardianRoutes(db: Db): Router {
       [user.id]
     );
     ok(res, { children: out, notifications: notifications.rows });
+  }));
+
+  r.get('/children/:studentId/result', wrap(async (req, res) => {
+    const user = requireRole(req, 'guardian');
+    if (!(await isGuardianOf(db, user.guardianId!, req.params.studentId))) {
+      throw forbidden('هذا الطالب ليس من أبنائك');
+    }
+    const row = await db.query(
+      `select e.class_id from enrollments e where e.student_id = $1 and e.status='active' limit 1`,
+      [req.params.studentId]
+    );
+    if (!row.rows[0]) throw notFound('لا يوجد صف دراسي لهذا الطالب');
+    const data = await termResults(db, row.rows[0].class_id, null);
+    const student = data.students.find((x) => x.student_id === req.params.studentId) ?? null;
+    ok(res, { term: data.term, student });
   }));
 
   r.get('/children/:studentId/summary', wrap(async (req, res) => {
