@@ -179,6 +179,7 @@ export function adminRoutes(db: Db): Router {
     const q = String((req.query.q as string) ?? '').trim();
     const classId = (req.query.classId as string) || null;
     const status = (req.query.status as string) || '';
+    const missingPhone = String(req.query.missingPhone ?? '') === '1';
     const sortKey = String((req.query.sort as string) ?? 'name');
     const sortCol: Record<string, string> = {
       name: 'p.full_name asc', code: 's.student_code asc', class: 'c.name asc', absences: 'absences desc', status: 's.status asc'
@@ -186,6 +187,7 @@ export function adminRoutes(db: Db): Router {
     const order = sortCol[sortKey] ?? sortCol.name;
     const rows = await db.query(
       `select s.id, p.full_name, s.student_code, s.status, p.is_active, p.id as profile_id,
+              s.guardian_phone,
               c.id as class_id, c.name as class_name, c.grade_level,
               sc.last_used_at,
               (select count(*)::int from attendance a where a.student_id = s.id and a.status = 'absent') as absences
@@ -198,9 +200,10 @@ export function adminRoutes(db: Db): Router {
                           or s.student_code ilike '%' || $1 || '%')
           and ($2::uuid is null or c.id = $2::uuid)
           and ($3 = '' or s.status = $3)
+          and ($4 = false or s.guardian_phone is null or s.guardian_phone = '')
         order by ${order}
         limit 300`,
-      [q, classId, status]
+      [q, classId, status, missingPhone]
     );
     const classes = await db.query(`select id, name, grade_level from classes where is_active order by name`);
     ok(res, {
@@ -258,7 +261,28 @@ export function adminRoutes(db: Db): Router {
       actorId: user.id, actorRole: 'admin', action: 'student.created', entityType: 'student',
       entityId: created.studentId, ip: clientIp(req), details: { fullName, classId }
     });
-    ok(res, { studentId: created.studentId, credentials: { code, pin }, note: 'الرقم السري يظهر مرة واحدة فقط. سلّمه للطالب أو ولي أمره.' }, 201);
+    // تكرار الرقم: تحذير مش منع — أخوات بنفس رقم ولي الأمر طبيعي،
+    // ونفس الرقم لأسرتين مختلفتين غالبًا غلطة تستاهل تنبيه.
+    const warnings: string[] = [];
+    if (guardianPhone) {
+      const same = await db.query(
+        `select p.full_name, c.name as class_name from students s
+           join profiles p on p.id = s.profile_id
+           left join enrollments e on e.student_id = s.id and e.status = 'active'
+           left join classes c on c.id = e.class_id
+          where s.guardian_phone = $1 and s.id <> $2 limit 5`,
+        [guardianPhone, created.studentId]
+      );
+      if (same.rows.length) {
+        warnings.push(`الرقم ده مستخدم لطالب تاني: ${same.rows.map((r: any) => `${r.full_name} (فصل ${r.class_name ?? '—'})`).join('، ')}. لو مش أسرة واحدة، راجع الرقم.`);
+      }
+    }
+    ok(res, {
+      studentId: created.studentId,
+      credentials: { code, pin },
+      warnings,
+      note: 'الرقم السري يظهر مرة واحدة فقط. سلّمه للطالب أو ولي أمره.'
+    }, 201);
   }));
 
   r.post('/students/import', wrap(async (req, res) => {

@@ -7,7 +7,7 @@ import { num, statusTone, STATUS_LABELS } from '../../lib/format';
 import { IconSearch, IconPlus, IconKey } from '../../components/Icons';
 
 interface Student {
-  id: string; full_name: string; student_code: string; status: string; is_active: boolean;
+  id: string; full_name: string; student_code: string; status: string; is_active: boolean; guardian_phone: string | null;
   profile_id: string; class_id: string | null; class_name: string | null; grade_level: number | null; absences: number;
 }
 interface Resp { students: Student[]; classes: { id: string; name: string; grade_level: number }[] }
@@ -16,6 +16,7 @@ export default function AdminStudents() {
   const [q, setQ] = useState('');
   const [classId, setClassId] = useState('');
   const [status, setStatus] = useState('');
+  const [missingPhone, setMissingPhone] = useState(false);
   const [sort, setSort] = useState('name');
   const [reveal, setReveal] = useState<Record<string, string>>({});
   const [createOpen, setCreateOpen] = useState(false);
@@ -27,9 +28,10 @@ export default function AdminStudents() {
     if (q.trim()) p.set('q', q.trim());
     if (classId) p.set('classId', classId);
     if (status) p.set('status', status);
+    if (missingPhone) p.set('missingPhone', '1');
     p.set('sort', sort);
     return `/admin/students?${p.toString()}`;
-  }, [q, classId, status, sort]);
+  }, [q, classId, status, sort, missingPhone]);
 
   const { data, loading, error, reload } = useFetch<Resp>(query);
   const [form, setForm] = useState({ fullName: '', classId: '', guardianPhone: '' });
@@ -89,6 +91,10 @@ export default function AdminStudents() {
             options={(data?.classes ?? []).map((c) => ({ value: c.id, label: `فصل ${c.name}` }))} />
           <Select value={status} onChange={setStatus} placeholder="كل الحالات"
             options={[{ value: 'active', label: 'نشط' }, { value: 'suspended', label: 'موقوف' }, { value: 'graduated', label: 'متخرج' }, { value: 'left', label: 'منقطع' }]} />
+          <button type="button" onClick={() => setMissingPhone((v) => !v)}
+            className={`rounded-xl border px-3 py-2 text-xs font-bold ${missingPhone ? 'border-red-300 bg-red-50 text-red-700' : 'border-line text-ink/60 hover:bg-paper'}`}>
+            بلا رقم ولي أمر
+          </button>
           <Select value={sort} onChange={setSort}
             options={[{ value: 'name', label: 'ترتيب: الاسم' }, { value: 'code', label: 'ترتيب: الكود' }, { value: 'class', label: 'ترتيب: الفصل' }, { value: 'absences', label: 'ترتيب: الغياب' }]} />
         </div>
@@ -131,7 +137,12 @@ export default function AdminStudents() {
                     </td>
                     <td className="px-4 py-3 text-ink/60">{s.class_name ?? '—'}</td>
                     <td className="px-4 py-3 tabular-nums">{num(s.absences)}</td>
-                    <td className="px-4 py-3"><Badge tone={statusTone(s.status)}>{STATUS_LABELS[s.status] ?? s.status}</Badge></td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={statusTone(s.status)}>{STATUS_LABELS[s.status] ?? s.status}</Badge>
+                        {!s.guardian_phone && <Badge tone="bg-red-50 text-red-700">لا يوجد رقم ولي أمر</Badge>}
+                      </div>
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
                         <button onClick={() => reissue(s)} className="btn-ghost !px-2.5 !py-1.5 text-[11px]"><IconKey size={13} /> كود جديد</button>

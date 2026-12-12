@@ -1084,6 +1084,38 @@ check('نفس الحماية على كشف الكود', (await admin('POST', '/a
 check('ونفس الحماية على مسارات المدرس',
   [404].includes((await teacher('PUT', '/teacher/exams/undefined/grades', { action: 'draft', grades: [] })).status));
 
+
+// ---------- 45) قائمة الطلاب: الناقص رقمه بيبان ----------
+const noPhoneStudent = (await q(`select id from students where guardian_phone is null limit 1`)).rows[0]?.id;
+check('شاهد: فيه طالب بلا رقم في القاعدة', !!noPhoneStudent);
+const listAll = await admin('GET', '/admin/students');
+const listMissing = await admin('GET', '/admin/students?missingPhone=1');
+const phoneListAll = listAll.body?.data?.students ?? [];
+const phoneListMissing = listMissing.body?.data?.students ?? [];
+check('القائمة بترجّع guardian_phone لكل صف', phoneListAll.length > 0 && 'guardian_phone' in (phoneListAll[0] ?? {}));
+check('فلتر «بلا رقم» بيرجّع اللي بلا رقم بس (control > 0)',
+  phoneListMissing.length > 0 && phoneListMissing.every((r: any) => !r.guardian_phone),
+  `${phoneListMissing.length}/${phoneListAll.length}`);
+check('والفلتر بيقلّل العدد فعلًا (مش نفس القائمة)',
+  phoneListMissing.length < phoneListAll.length, `${phoneListMissing.length} vs ${phoneListAll.length}`);
+
+// تكرار الرقم: تحذير مش منع
+const dupPhoneStudent = await admin('POST', '/admin/students', {
+  fullName: 'طالب برقم مكرر', classId: ownTa.class_id, guardianPhone: '01000000999'
+});
+check('إنشاء برقم جديد: مسموح بلا تحذير',
+  dupPhoneStudent.status === 201 && (dupPhoneStudent.body?.data?.warnings ?? []).length === 0,
+  JSON.stringify(dupPhoneStudent.body?.data?.warnings ?? []));
+const dupAgain = await admin('POST', '/admin/students', {
+  fullName: 'طالب تاني بنفس الرقم', classId: ownTa.class_id, guardianPhone: '01000000999'
+});
+check('نفس الرقم لطالب تاني: الإنشاء مسموح + تحذير (مش منع)',
+  dupAgain.status === 201 && (dupAgain.body?.data?.warnings ?? []).length === 1,
+  JSON.stringify(dupAgain.body?.data?.warnings ?? []));
+check('والتحذير بيسمّي الطالب الآخر',
+  String((dupAgain.body?.data?.warnings ?? [''])[0]).includes('طالب برقم مكرر'),
+  String((dupAgain.body?.data?.warnings ?? [''])[0]));
+
 // ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
 // القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
 const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
