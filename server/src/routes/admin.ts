@@ -27,46 +27,108 @@ const num = (v: any) => (v == null ? 0 : Number(v));
 // النسخة الاحتياطية بتتحمل كملف، فبتتكتب مؤقتًا على القرص — مش في الرام.
 const uploadZip = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024, files: 1 } });
 
-/** يقرا backup.json من الـzip ويفكّ بايتات الملفات على مجلد مؤقت ملف ملف. */
-function readBackupZip(zipPath: string): Promise<{ meta: any; files: { storagePath: string; path: string }[] }> {
+/** سقف أي مدخل بعد الفك: ٦٤ ميجا. أكبر ملف مسموح في المدرسة ٥ ميجا. */
+const ENTRY_MAX_BYTES = 64 * 1024 * 1024;
+/** سقف backup.json نفسه. */
+const META_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * يقرا النسخة من الـzip: backup.json في الذاكرة (صغير)، وبايتات الملفات
+ * **بتتدفّق على القرص** ملف ملف — مفيش concat ولا مصفوفة بايتات.
+ * وكل مدخل بيتفحص قبل فكّه: zip bomb بيسقط هنا مش في الرام.
+ */
+function readBackupZip(zipPath: string, budgetBytes: number): Promise<{ meta: any; files: { storagePath: string; path: string }[]; dir: string }> {
   return new Promise((resolve, reject) => {
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qumbush-restore-'));
     const files: { storagePath: string; path: string }[] = [];
     let meta: any = null;
+    let total = 0;
+    let settled = false;
+    const fail = (err: any) => {
+      if (settled) return;
+      settled = true;
+      try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* اتمسح */ }
+      reject(err);
+    };
     yauzl.open(zipPath, { lazyEntries: true }, (err, zip) => {
-      if (err || !zip) return reject(badRequest('الملف ليس أرشيف zip صالحًا'));
+      if (err || !zip) return fail(badRequest('الملف ليس أرشيف zip صالحًا'));
       zip.readEntry();
       zip.on('entry', (entry: any) => {
         const name = String(entry.fileName);
         if (/\/$/.test(name)) { zip.readEntry(); return; }
+        const size = Number(entry.uncompressedSize ?? 0);
+        if (size > ENTRY_MAX_BYTES) return fail(badRequest('أحد ملفات الأرشيف أكبر من ٦٤ ميجا — الملف مرفوض'));
+        total += size;
+        if (total > budgetBytes) return fail(badRequest('حجم الأرشيف بعد الفك أكبر من مساحة المدرسة المسموحة — الملف مرفوض'));
         zip.openReadStream(entry, (e: any, stream: any) => {
-          if (e || !stream) { reject(badRequest('تعذّر قراءة محتوى الأرشيف')); return; }
-          const chunks: Buffer[] = [];
-          stream.on('data', (c: Buffer) => chunks.push(c));
-          stream.on('end', () => {
-            const buf = Buffer.concat(chunks);
-            if (name === 'backup.json') {
-              try { meta = JSON.parse(buf.toString('utf8')); } catch { reject(badRequest('ملف النسخة الاحتياطية غير صالح')); return; }
-            } else if (name.startsWith('files/')) {
-              const rel = name.slice('files/'.length);
-              if (rel && !rel.includes('/') && !rel.includes('..')) {
-                const fp = path.join(outDir, String(files.length));
-                fs.writeFileSync(fp, buf);
-                files.push({ storagePath: rel, path: fp });
-              }
-            }
+          if (e || !stream) return fail(badRequest('تعذّر قراءة محتوى الأرشيف'));
+          if (name === 'backup.json') {
+            const chunks: Buffer[] = [];
+            let got = 0;
+            stream.on('data', (c: Buffer) => {
+              got += c.length;
+              if (got > META_MAX_BYTES) { stream.destroy(); fail(badRequest('ملف النسخة الاحتياطية كبير جدًا')); return; }
+              chunks.push(c);
+            });
+            stream.on('end', () => {
+              if (settled) return;
+              try { meta = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return fail(badRequest('ملف النسخة الاحتياطية غير صالح')); }
+              zip.readEntry();
+            });
+            stream.on('error', () => fail(badRequest('تعذّر قراءة محتوى الأرشيف')));
+            return;
+          }
+          if (!name.startsWith('files/')) { stream.resume(); stream.on('end', () => zip.readEntry()); return; }
+          const rel = name.slice('files/'.length);
+          if (!rel || rel.includes('/') || rel.includes('..')) { stream.resume(); stream.on('end', () => zip.readEntry()); return; }
+          const fp = path.join(outDir, String(files.length));
+          const out = fs.createWriteStream(fp);
+          stream.pipe(out);
+          out.on('finish', () => {
+            if (settled) return;
+            files.push({ storagePath: rel, path: fp });
             zip.readEntry();
           });
-          stream.on('error', () => reject(badRequest('تعذّر قراءة محتوى الأرشيف')));
+          out.on('error', () => fail(badRequest('تعذّر كتابة الملف المؤقت')));
+          stream.on('error', () => fail(badRequest('تعذّر قراءة محتوى الأرشيف')));
         });
       });
       zip.on('end', () => {
-        if (!meta) return reject(badRequest('الأرشيف مفيهوش backup.json'));
-        resolve({ meta, files });
+        if (settled) return;
+        if (!meta) return fail(badRequest('الأرشيف مفيهوش backup.json'));
+        settled = true;
+        resolve({ meta, files, dir: outDir });
       });
-      zip.on('error', () => reject(badRequest('الملف ليس أرشيف zip صالحًا')));
+      zip.on('error', () => fail(badRequest('الملف ليس أرشيف zip صالحًا')));
     });
   });
+}
+
+/**
+ * فحص محتوى النسخة **قبل** أي مسح. النسخة الفاضية كانت بتتمسح المدرسة كلها
+ * وترجّع ٢٠٠، والمدير يقفل بره النظام من غير رسالة.
+ */
+export function validateBackupPayload(meta: any): { totalRows: number; admins: number; students: number; classes: number; schoolName: string; exportedAt: string } {
+  if (!meta || typeof meta !== 'object') throw badRequest('ملف النسخة الاحتياطية غير صالح');
+  if (meta.format !== 'qumbush-backup') throw badRequest('الملف ليس نسخة احتياطية من هذا النظام');
+  const tables = meta.tables;
+  if (!tables || typeof tables !== 'object' || !Object.keys(tables).length) {
+    throw badRequest('النسخة مفيهاش بيانات جداول — الملف تالف أو فاضي، ومحصلش أي تغيير');
+  }
+  const rows = (t: string) => Array.isArray(tables[t]) ? tables[t] as any[] : [];
+  const admins = rows('profiles').filter((p) => p?.role === 'admin').length;
+  if (admins < 1) throw badRequest('النسخة مفيهاش حساب مدير — الاسترجاع كان هيقفل المدرسة كلها. اترفض، ومحصلش أي تغيير');
+  if (rows('classes').length < 1) throw badRequest('النسخة مفيهاش فصول — اترفض، ومحصلش أي تغيير');
+  if (rows('academic_years').length < 1) throw badRequest('النسخة مفيهاش سنة دراسية — اترفض، ومحصلش أي تغيير');
+  const totalRows = Object.values(tables).reduce((a: number, v: any) => a + (Array.isArray(v) ? v.length : 0), 0);
+  if (totalRows < 50) throw badRequest(`النسخة فيها ${totalRows} صف بس — قليلة جدًا على مدرسة. اترفض، ومحصلش أي تغيير`);
+  return {
+    totalRows, admins,
+    students: rows('students').length,
+    classes: rows('classes').length,
+    schoolName: String(meta.schoolName ?? ''),
+    exportedAt: String(meta.exportedAt ?? '')
+  };
 }
 
 async function uniqueStudentCode(db: Db): Promise<string> {
@@ -1375,9 +1437,29 @@ export function adminRoutes(db: Db): Router {
     await zip.finalize();
   }));
 
+  // فحص الملف قبل الاسترجاع: المدير يشوف إيه اللي جوّاه ويأكد، والداتابيز ما اتلمستش
+  r.post('/backup/inspect', (req, res, next) => {
+    uploadZip.single('backup')(req, res, (err: any) => next(err ? badRequest('تعذّر قراءة الملف المرفوع') : undefined));
+  }, wrap(async (req, res) => {
+    requireRole(req, 'admin');
+    const tmp = (req as any).file?.path as string | undefined;
+    const settings = await getSettings(db);
+    const budget = Math.max(1, Number(settings.file_budget_mb ?? 300)) * 1024 * 1024;
+    let dir: string | null = null;
+    try {
+      if (!tmp) throw badRequest('ارفع ملف النسخة الاحتياطية (.zip)');
+      const parsed = await readBackupZip(tmp, budget);
+      dir = parsed.dir;
+      const summary = validateBackupPayload(parsed.meta);
+      ok(res, { ...summary, files: parsed.files.length });
+    } finally {
+      if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* اتنضف */ } }
+      if (tmp) { try { fs.unlinkSync(tmp); } catch { /* اتمسح */ } }
+    }
+  }));
+
   // الاسترجاع مدمّر: بيمسح بيانات المدرسة الحالية ويستبدلها ببيانات الملف.
-  // بقى **رفع ملف zip** (multipart) بدل JSON في الـbody: النسخة كانت بتعدّي
-  // حد الـ٨ ميجا بتاع express.json وتبقى غير قابلة للاسترجاع بعد ٦ ميجا ملفات.
+  // رفع zip (multipart) + فحص محتوى قبل أي مسح + تنظيف المؤقتات في كل الحالات.
   r.post('/backup/restore', (req, res, next) => {
     uploadZip.single('backup')(req, res, (err: any) => {
       if (err) {
@@ -1389,31 +1471,34 @@ export function adminRoutes(db: Db): Router {
   }, wrap(async (req, res) => {
     const user = requireRole(req, 'admin');
     const tmp = (req as any).file?.path as string | undefined;
+    const settings = await getSettings(db);
+    const budget = Math.max(1, Number(settings.file_budget_mb ?? 300)) * 1024 * 1024;
+    let dir: string | null = null;
     try {
       if (String(req.body?.confirm ?? '') !== RESTORE_CONFIRM_WORD) {
         throw badRequest(`للاسترجاع اكتب كلمة «${RESTORE_CONFIRM_WORD}» في خانة التأكيد`);
       }
       if (!tmp) throw badRequest('ارفع ملف النسخة الاحتياطية (.zip)');
 
-      // ١) نقرا backup.json من الـzip، و٢) نفكّ بايتات الملفات على مجلد مؤقت
-      const { meta, files } = await readBackupZip(tmp);
-      const settings = await getSettings(db);
-      const safety = await buildBackup(db, settings.school_name, { includeFiles: false });
-      const result = await restoreBackup(db, { ...meta, files });
+      const parsed = await readBackupZip(tmp, budget);
+      dir = parsed.dir;
+      // الفحص قبل أي لمس للداتابيز: نسخة فاضية أو ناقصة = رفض، مش مسح
+      const summary = validateBackupPayload(parsed.meta);
+      const result = await restoreBackup(db, { ...parsed.meta, files: parsed.files });
       await logAudit(db, {
         actorId: user.id, actorRole: 'admin', action: 'backup.restored', entityType: 'backup',
         details: {
           rows: result.totalRows, files: result.files,
-          from: String(meta?.exportedAt ?? ''), fromSchool: String(meta?.schoolName ?? '')
+          from: summary.exportedAt, fromSchool: summary.schoolName
         },
         ip: clientIp(req)
       });
-      // نسخة الأمان بترجع بالأعداد بس: تحميلها في الرد كان بيرجّع الملفات كلها للرام
       ok(res, {
         ...result,
-        safetyBackup: { format: safety.format, formatVersion: safety.formatVersion, exportedAt: safety.exportedAt, counts: safety.counts }
+        restoredFrom: { schoolName: summary.schoolName, exportedAt: summary.exportedAt, students: summary.students, classes: summary.classes }
       });
     } finally {
+      if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* اتنضف */ } }
       if (tmp) { try { fs.unlinkSync(tmp); } catch { /* اتمسح */ } }
     }
   }));

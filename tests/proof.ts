@@ -372,6 +372,40 @@ const asTeacherCtx = await dbContext.run({ profileId: tLogin.body.data.user.id }
 check('دالة أولياء الأمور ترجع صفًا تحت دور المدرس (كان صفرًا بصمت)',
   asTeacherCtx.rows[0].n === 1, `n=${asTeacherCtx.rows[0].n}`);
 
+// هجوم: مدرس من فصل تاني يبعت معرّفات طلاب مش بتوعه وياخد حسابات أولياء أمورهم
+const foreignStudent = (await q(`select s.id from enrollments e join students s on s.id=e.student_id
+  where e.class_id=$1 and e.status='active' and s.guardian_phone is not null limit 1`, [foreignClass.id])).rows[0];
+const foreignGuardians = await dbContext.run({ profileId: tLogin.body.data.user.id }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from guardians_of_students($1::uuid[])`, [[foreignStudent.id]]));
+check('مدرس مايجيبش حسابات أولياء أمور طلاب مش في فصله', Number(foreignGuardians.rows[0].n) === 0, String(foreignGuardians.rows[0].n));
+
+// is_privileged: «مفيش مستخدم» ما تعنيش «مالك»
+const privOwner = await owner(() => db.query<{ v: boolean }>(`select is_privileged() as v`));
+const privUser = await dbContext.run({ profileId: tLogin.body.data.user.id }, () => db.query<{ v: boolean }>(`select is_privileged() as v`));
+check('سياق المالك معروف بعلامة صريحة', privOwner.rows[0].v === true);
+check('وسياق المستخدم مش مالك', privUser.rows[0].v === false);
+const anonEnroll = await dbContext.run({ profileId: null }, () => db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [ownClass.id]));
+check('وبلا سياق مستخدم: قايمة الفصل صفر (مش مالك بالغياب)', Number(anonEnroll.rows[0].n) === 0, String(anonEnroll.rows[0].n));
+const ownerEnroll = await owner(() => db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [ownClass.id]));
+check('وسياق المالك لسه بيشوف القايمة (control > 0)', Number(ownerEnroll.rows[0].n) > 0, String(ownerEnroll.rows[0].n));
+
+// contact_for: العلاقة الأول، وبعدها اللي مسموح بس
+const kidOfGuardian = (await q(`select s.profile_id as kid_profile, g.profile_id as guardian_profile
+  from guardian_students gs join students s on s.id = gs.student_id join guardians g on g.id = gs.guardian_id limit 1`)).rows[0];
+const foreignKid = (await q(`select s.profile_id from students s join enrollments e on e.student_id = s.id
+  where e.class_id = $1 and e.status='active' limit 1`, [foreignClass.id])).rows[0];
+const asGuardian = await dbContext.run({ profileId: kidOfGuardian.guardian_profile }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from contact_for($1)`, [kidOfGuardian.kid_profile]));
+check('ولي أمر بيقرا حساب ابنه = صف', Number(asGuardian.rows[0].n) === 1, String(asGuardian.rows[0].n));
+const teacherForeignKid = await dbContext.run({ profileId: tLogin.body.data.user.id }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from contact_for($1)`, [foreignKid.profile_id]));
+check('مدرس مش في الفصل = صفر صفوف (مش خطأ)', Number(teacherForeignKid.rows[0].n) === 0, String(teacherForeignKid.rows[0].n));
+const ownKid = (await q(`select s.profile_id from students s join enrollments e on e.student_id = s.id
+  where e.class_id = $1 and e.status='active' limit 1`, [ownClass.id])).rows[0];
+const teacherOwnKid = await dbContext.run({ profileId: tLogin.body.data.user.id }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from contact_for($1)`, [ownKid.profile_id]));
+check('ومدرس الفصل بيقرا طالب في فصله = صف', Number(teacherOwnKid.rows[0].n) === 1, String(teacherOwnKid.rows[0].n));
+
 const notifBefore = (await q(
   `select count(*)::int as n from notifications where profile_id=$1 and type='absence'`, [linked.guardian_profile])).rows[0].n;
 const markAbsent = await teacher('POST', '/teacher/attendance', {
@@ -1662,6 +1696,70 @@ await q(`update students set guardian_phone = '01000000000' where id = $1`, [abs
 const wipedGrades = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 check('المسح قبل الاسترجاع نجح (شاهد: صفر درجات)', wipedGrades === 0, String(wipedGrades));
 
+// نسخة فاضية أو ناقصة: تترفض **قبل** أي مسح
+const emptyZip = path.join('/tmp', `qumbush-empty-${Date.now()}.zip`);
+const noAdminZip = path.join('/tmp', `qumbush-noadmin-${Date.now()}.zip`);
+const bombZip = path.join('/tmp', `qumbush-bomb-${Date.now()}.zip`);
+{
+  const z = new (archiverNs as any).ZipArchive();
+  const out = fs.createWriteStream(emptyZip);
+  z.pipe(out);
+  z.append(Buffer.from(JSON.stringify({ format: 'qumbush-backup', formatVersion: 1, tables: {} }), 'utf8'), { name: 'backup.json' });
+  z.finalize();
+  await new Promise((r) => out.on('close', r));
+}
+{
+  const tables = JSON.parse(JSON.stringify(backup.tables));
+  tables.profiles = (tables.profiles ?? []).filter((p: any) => p.role !== 'admin');
+  const z = new (archiverNs as any).ZipArchive();
+  const out = fs.createWriteStream(noAdminZip);
+  z.pipe(out);
+  z.append(Buffer.from(JSON.stringify({ ...backup, tables }), 'utf8'), { name: 'backup.json' });
+  z.finalize();
+  await new Promise((r) => out.on('close', r));
+}
+{
+  // مدخل بيفك لـ٦٥ ميجا من نص صغير: zip bomb
+  const z = new (archiverNs as any).ZipArchive();
+  const out = fs.createWriteStream(bombZip);
+  z.pipe(out);
+  z.append(Buffer.from(JSON.stringify(backup), 'utf8'), { name: 'backup.json' });
+  z.append(Buffer.alloc(65 * 1024 * 1024, 0x00), { name: 'files/bomb.bin' });
+  z.finalize();
+  await new Promise((r) => out.on('close', r));
+}
+const gradesWiped = (await q(`select count(*)::int as n from grades`)).rows[0].n;
+const emptyRestore = await restoreWith(admin, emptyZip, 'استرجاع');
+check('نسخة فاضية مرفوضة = 400 (وهي اللي كانت بتمسح المدرسة)',
+  emptyRestore.status === 400 && String(emptyRestore.body?.error?.message ?? '').includes('بيانات'),
+  JSON.stringify(emptyRestore.body?.error ?? {}));
+check('والداتابيز ما اتلمستش بعد رفض النسخة الفاضية', (await q(`select count(*)::int as n from grades`)).rows[0].n === gradesWiped);
+check('والحساب الأدمن لسه موجود', (await q(`select count(*)::int as n from profiles where role='admin'`)).rows[0].n > 0);
+const noAdminRestore = await restoreWith(admin, noAdminZip, 'استرجاع');
+check('نسخة بلا حساب مدير مرفوضة = 400 (كانت هتقفل المدرسة برّه)',
+  noAdminRestore.status === 400 && String(noAdminRestore.body?.error?.message ?? '').includes('مدير'),
+  JSON.stringify(noAdminRestore.body?.error ?? {}));
+check('ولسه مفيش حاجة اتلمست', (await q(`select count(*)::int as n from grades`)).rows[0].n === gradesWiped);
+const bombRestore = await restoreWith(admin, bombZip, 'استرجاع');
+check('zip bomb (مدخل بيفك لـ٦٥ ميجا) مرفوض = 400',
+  bombRestore.status === 400, JSON.stringify(bombRestore.body?.error ?? {}));
+check('والداتابيز ما اتلمستش بعد zip bomb', (await q(`select count(*)::int as n from grades`)).rows[0].n === gradesWiped);
+// ومعاينة قبل الاسترجاع: المدير يشوف إيه اللي في الملف
+const fdInspect = new FormData();
+fdInspect.append('backup', new Blob([fs.readFileSync(zpath)]), 'backup.zip');
+const inspectRes = await fetch(BASE + '/admin/backup/inspect', { method: 'POST', headers: { cookie: admin.cookie() }, body: fdInspect });
+const inspectBody: any = await inspectRes.json().catch(() => null);
+check('معاينة الملف بتورّي محتواه قبل الاسترجاع (طلاب > 0 وفصول > 0)',
+  inspectRes.status === 200 && Number(inspectBody?.data?.students) > 0 && Number(inspectBody?.data?.classes) > 0,
+  JSON.stringify(inspectBody?.data ?? inspectBody?.error ?? {}));
+check('والمدرس ممنوع من المعاينة = 403',
+  (await (async () => {
+    const fd = new FormData();
+    fd.append('backup', new Blob([fs.readFileSync(zpath)]), 'backup.zip');
+    const r = await fetch(BASE + '/admin/backup/inspect', { method: 'POST', headers: { cookie: teacher.cookie() }, body: fd });
+    return { status: r.status };
+  })()).status === 403);
+
 const noConfirm = await restoreWith(admin, zpath, 'غلط');
 check('استرجاع بلا كلمة التأكيد مرفوض = 400', noConfirm.status === 400, JSON.stringify(noConfirm.body?.error ?? {}));
 check('والبيانات ما اتلمستش (لسه ممسوحة)', (await q(`select count(*)::int as n from grades`)).rows[0].n === 0);
@@ -1672,15 +1770,13 @@ check('الاسترجاع ممنوع على المدرس = 403', (await restoreW
 const adminHashBefore = (await q(`select password_hash from profiles where username = 'admin'`)).rows[0]?.password_hash;
 const restored = await restoreWith(admin, zpath, 'استرجاع');
 check('الاسترجاع نجح', restored.status === 200, JSON.stringify(restored.body?.error ?? ''));
-const safety = (restored.body?.data as any)?.safetyBackup;
-// نسخة الأمان في الرد بقت أعداد بس: تحميل الملفات في الرد كان بيرجّعها كلها للرام.
-// الضمانة الحقيقية إن المدير ينزّل نسخة قبل الاسترجاع (الشاشة بتمنع غير كده).
-check('الاسترجاع بيرجّع ملخّص نسخة الأمان (نوع + أعداد)',
-  safety?.format === 'qumbush-backup' && Number(safety?.counts?.students) === studentsBefore,
-  JSON.stringify(safety?.counts ?? null));
-check('نسخة الأمان بتصوّر الحالة قبل الاسترجاع فعلًا (الدرجات كانت ممسوحة)',
-  safety?.counts?.grades === 0 && safety?.counts?.students === studentsBefore,
-  `درجات ${safety?.counts?.grades} / طلاب ${safety?.counts?.students} من ${studentsBefore}`);
+const restoredFrom = (restored.body?.data as any)?.restoredFrom;
+check('الاسترجاع بيرجّع ملخّص الملف اللي اترجع منه (مدرسة + طلاب + فصول)',
+  !!restoredFrom && Number(restoredFrom.students) === studentsBefore && Number(restoredFrom.classes) > 0,
+  JSON.stringify(restoredFrom ?? null));
+check('والملف اللي اترجع منه هو اللي كان على القرص (نفس المدرسة والتاريخ)',
+  !!restoredFrom && String(restoredFrom.schoolName ?? '') === String(backup?.schoolName ?? ''),
+  `${restoredFrom?.schoolName ?? ''} vs ${backup?.schoolName ?? ''}`);
 
 const adminHashAfter = (await q(`select password_hash from profiles where username = 'admin'`)).rows[0]?.password_hash;
 check('بعد الاسترجاع: هاش كلمة سر المدير زي ما كان بالظبط (الاسترجاع ما بيقفلش الحسابات)',

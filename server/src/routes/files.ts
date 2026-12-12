@@ -135,17 +135,22 @@ export function fileRoutes(db: Db): Router {
     const safeName = d.filename.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 120);
     // storage_path بقى مرجع تاريخي بس (للاستيراد القديم)؛ البايتات في file_blobs
     const rel = `${randomUUID()}-${safeName}`;
-    const ins = await db.query(
-      `insert into educational_files (title, description, subject_id, class_id, uploaded_by, storage_path, original_name, mime_type, byte_size, visibility)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
-      [d.title, d.description ?? null, d.subjectId ?? null, d.classId ?? null, user.id, rel, safeName, d.mimeType, buf.length, d.visibility]
-    );
-    await putBlob(db, ins.rows[0].id, buf);
+    // الصف والبايتات في معاملة واحدة: لو الخادم وقع بينهم، الملف مايتسجلش
+    // كأنه موجود وهو مش موجود. يا الاتنين يا ولا حاجة.
+    const fileId = await db.tx(async (tx) => {
+      const ins = await tx.query(
+        `insert into educational_files (title, description, subject_id, class_id, uploaded_by, storage_path, original_name, mime_type, byte_size, visibility)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+        [d.title, d.description ?? null, d.subjectId ?? null, d.classId ?? null, user.id, rel, safeName, d.mimeType, buf.length, d.visibility]
+      );
+      await putBlob(tx, ins.rows[0].id, buf);
+      return ins.rows[0].id as string;
+    });
     await logAudit(db, {
       actorId: user.id, actorRole: user.role, action: 'file.uploaded', entityType: 'file',
-      entityId: ins.rows[0].id, ip: clientIp(req), details: { title: d.title, bytes: buf.length, mime: d.mimeType }
+      entityId: fileId, ip: clientIp(req), details: { title: d.title, bytes: buf.length, mime: d.mimeType }
     });
-    ok(res, { id: ins.rows[0].id }, 201);
+    ok(res, { id: fileId }, 201);
   }));
 
   // استهلاك المساحة: المدير يشوفه، وعنده تحذير عند ٧٠٪

@@ -58,6 +58,15 @@ export async function getBlob(db: Db, fileId: string): Promise<Buffer | null> {
 }
 
 /**
+ * ملفات مسجّلة من غير بايتات (انقطاع نص الرفع، أو ملف قديم ضاع من القرص).
+ * الصمت هنا أسوأ من الرسالة: المدير يشوف الملف في القايمة والتحميل 404.
+ */
+export async function brokenFiles(db: Db): Promise<{ file_id: string; storage_path: string }[]> {
+  const r = await db.query<{ file_id: string; storage_path: string }>(`select * from files_missing_blob()`);
+  return r.rows;
+}
+
+/**
  * نقل ملفات القرص القديمة للداتابيز — مرة واحدة، وبلا أثر لو مفيش ملفات.
  * الترحيل نفسه مابيقراش القرص، فالنقل بيحصل عند الإقلاع.
  */

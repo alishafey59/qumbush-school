@@ -11,8 +11,9 @@ import { clientIp } from '../client-ip.js';
 
 /** هل يحق لهذين الطرفين التحادث أصلًا؟ (قسم ١٢ من المواصفة) */
 async function canMessage(db: Db, a: any, bProfileId: string): Promise<boolean> {
-  // قراءة هوية الطرف الآخر عبر دالة SECURITY DEFINER: سياسات profiles قد تمنع رؤيته أصلًا
-  const b = (await db.query(`select role, teacher_id, student_id, guardian_id, is_active from profile_contact($1)`, [bProfileId])).rows[0];
+  // العلاقة الأول: contact_for بترجّع صفًا لو فيه علاقة مشروعة بس.
+  // الترتيب ده هو المهم — اللي بيقرا الأول ويسأل بعدين، دايمًا بيسرّب.
+  const b = (await db.query(`select role, teacher_id, student_id, guardian_id, is_active from contact_for($1)`, [bProfileId])).rows[0];
   if (!b || !b.is_active) return false;
   if (a.role === 'admin') return true;               // الإدارة تراسل أي حساب
   if (b.role === 'admin') return true;

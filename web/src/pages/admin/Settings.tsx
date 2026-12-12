@@ -69,7 +69,18 @@ export default function AdminSettings() {
     const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
     const isZip = head[0] === 0x50 && head[1] === 0x4b;
     if (!isZip) { setErr('الملف ده مش نسخة احتياطية (.zip) من هذا النظام'); setRestoreFile(null); return; }
-    setPreview({ exportedAt: '', schoolName: '', students: 0, grades: 0, tables: 0, files: 0, size: f.size });
+    // معاينة حقيقية: السيرفر بيفك الملف ويرجّع اللي جوّاه قبل أي مسح
+    try {
+      const fd = new FormData();
+      fd.append('backup', f, f.name);
+      const res = await fetch('/api/admin/backup/inspect', { method: 'POST', credentials: 'same-origin', body: fd });
+      const body: any = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) throw new Error(body?.error?.message ?? 'الملف مرفوض');
+      setPreview({ ...body.data, size: f.size });
+    } catch (e2: any) {
+      setErr(e2.message ?? 'الملف مرفوض');
+      setRestoreFile(null);
+    }
   };
 
   const doRestore = async () => {
@@ -86,7 +97,8 @@ export default function AdminSettings() {
       const body: any = await res.json().catch(() => null);
       if (!res.ok || !body?.ok) throw new Error(body?.error?.message ?? 'تعذّر الاسترجاع');
       const r = body.data as { totalRows: number; files: number };
-      setRestoreMsg(`تم الاسترجاع: ${r.totalRows} صف و${r.files} ملف.`);
+      const from = (body.data as any)?.restoredFrom;
+      setRestoreMsg(`تم الاسترجاع: ${r.totalRows} صف و${r.files} ملف${from?.schoolName ? ` من نسخة «${from.schoolName}»` : ''}.`);
       setConfirmWord(''); setRestoreFile(null); setPreview(null);
     } catch (e2: any) { setErr(e2.message ?? 'تعذّر الاسترجاع'); } finally { setRestoreBusy(false); }
   };
@@ -206,7 +218,7 @@ export default function AdminSettings() {
               النسخة اللي هتترجع: <span className="text-brand-800">{preview.schoolName || 'بدون اسم'}</span>
               {' — '}تاريخ النسخة: <span dir="ltr">{preview.exportedAt ? new Date(preview.exportedAt).toLocaleString('ar-EG') : 'غير معروف'}</span>
               <br />
-              فيها {preview.students} طالب و{preview.grades} درجة و{preview.tables} جدول و{preview.files} ملف.
+              فيها {preview.students} طالب و{preview.classes} فصل و{preview.admins} حساب مدير و{preview.files} ملف — إجمالي {preview.totalRows} صف.
               <span className="text-red-700"> راجع التاريخ قبل ما تأكّد: استرجاع نسخة قديمة بيرجّع المدرسة لحالتها وقتها.</span>
             </div>
           )}

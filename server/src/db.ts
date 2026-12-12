@@ -47,7 +47,12 @@ function pgliteAdapter(client: PGlite): Db {
   };
 
   const applyContext = async (profileId: string | null, asOwner?: boolean) => {
-    if (asOwner) return;
+    // علامة صريحة للمالك: «مفيش مستخدم» ما تعنيش «مالك». من غير العلامة دي أي
+    // استعلام بلا سياق كان بيعدّي كأنه مالك، وده نفس شكل ثغرة file_blob.
+    if (asOwner) {
+      await client.query(`select set_config('app.owner', '1', true)`);
+      return;
+    }
     if (profileId) {
       await client.exec(`set local role ${USER_ROLE}`);
       await client.query(`select set_config('app.profile_id', $1, true)`, [profileId]);
@@ -133,7 +138,10 @@ function makeClientDb(client: pg.PoolClient): Db {
 
 function pgAdapter(pool: pg.Pool): Db {
   const applyContext = async (client: pg.PoolClient, profileId: string | null, asOwner?: boolean) => {
-    if (asOwner) return;
+    if (asOwner) {
+      await client.query(`select set_config('app.owner', '1', true)`);
+      return;
+    }
     if (profileId) {
       await client.query(`set local role ${USER_ROLE}`);
       await client.query(`select set_config('app.profile_id', $1, true)`, [profileId]);

@@ -1,7 +1,8 @@
 import { config } from './config.js';
 import { getDb, migrate, dbContext } from './db.js';
 import { createApp } from './app.js';
-import { importLegacyFiles } from './file-store.js';
+import { brokenFiles, importLegacyFiles } from './file-store.js';
+import { notify } from './notify.js';
 
 const db = await getDb();
 const applied = await migrate(db);
@@ -15,6 +16,29 @@ try {
   }
 } catch (e) {
   console.log('  تعذّر نقل ملفات القرص القديمة:', (e as Error).message);
+}
+
+// فحص إقلاع: ملفات مسجّلة من غير بايتات → لوج + إشعار للمدير
+try {
+  const broken = await dbContext.run({ profileId: null, asOwner: true }, () => brokenFiles(db));
+  if (broken.length) {
+    console.log(`  ⚠️  ${broken.length} ملف محتواه ناقص (التحميل هيرجع 404): ${broken.slice(0, 5).map((b) => b.storage_path).join(', ')}`);
+    await dbContext.run({ profileId: null, asOwner: true }, async () => {
+      const admins = await db.query<{ id: string }>(`select id from profiles where role = 'admin' and is_active`);
+      if (admins.rows.length) {
+        await notify(db, admins.rows.map((a) => a.id), {
+          type: 'files_broken',
+          title: broken.length === 1 ? 'فيه ملف واحد محتواه ناقص'
+            : broken.length === 2 ? 'فيه ملفين محتواهم ناقص'
+            : `فيه ${broken.length} ملفات محتواها ناقص`,
+          body: 'الملف متسجل في القايمة بس بايتاته مش موجودة. ارفعه تاني أو امسحه.',
+          link: '/admin/files'
+        });
+      }
+    });
+  }
+} catch (e) {
+  console.log('  تعذّر فحص الملفات الناقصة:', (e as Error).message);
 }
 if (applied.length) console.log('[قاعدة البيانات] تم تطبيق الترحيلات:', applied.join(', '));
 
