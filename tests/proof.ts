@@ -2052,6 +2052,48 @@ check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
 check('ونفس الحاجة مع TRUST_PROXY=1: XFF لسه مش مؤثر',
   (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })); delete process.env.TRUST_PROXY; return v; })() === '41.33.10.7');
 
+// Neon: مش superuser → مفيش session_replication_role. بنحاكي الحالة دي بالكامل
+// (نفس المسار اللي بيرجّع 500 على الحي): الاسترجاع لازم ينجح من غير الفلاج،
+// والبيانات ترجع فعلًا، والمعاملة ما تجهّضش.
+// مكانه هنا عن قصد: الاسترجاع بيمسح الجلسات، فمابنكسرهوش لفحوص قبله.
+{
+  const adminR = client();
+  // تنظيف عدّاد محاولات الدخول الفاشلة اللي تراكم من الفحوص السلبية اللي فوق،
+  // وإلا الدخول هنا يرجع 429 قبل ما نوصل للاسترجاع.
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const lg = await adminR('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير قبل اختبار الاسترجاع بلا replica', lg.status === 200, String(lg.status));
+  const studentsPre = Number((await q(`select count(*)::int as n from students`)).rows[0].n);
+  process.env.RESTORE_FORCE_NO_REPLICA = '1';
+  const restoredNoReplica = await restoreWith(adminR, zpath, 'استرجاع');
+  delete process.env.RESTORE_FORCE_NO_REPLICA;
+  check('استرجاع على دور مش superuser (زي Neon) بينجح = 200',
+    restoredNoReplica.status === 200, JSON.stringify(restoredNoReplica.body?.error ?? {}));
+  const studentsPost = Number((await q(`select count(*)::int as n from students`)).rows[0].n);
+  const gradesPost = Number((await q(`select count(*)::int as n from grades`)).rows[0].n);
+  check('والبيانات رجعت فعلًا بعد الاسترجاع من غير replica (طلاب زي ما كانوا + درجات > 0)',
+    studentsPost === studentsPre && studentsPre > 0 && gradesPost > 0,
+    `طلاب ${studentsPre}→${studentsPost} · درجات ${gradesPost}`);
+}
+
+// clientIp: وكيل داخلي (Render) بيوصل الحقيقي، والاتصال المباشر بيتجاهل الهيدر
+const fakeReq2 = (peer: string, headers: Record<string, string>) => ({ socket: { remoteAddress: peer }, headers });
+check('اتصال مباشر من عنوان عام: XFF بيتجاهَل زي الأول',
+  clientIp(fakeReq2('41.33.10.7', { 'x-forwarded-for': '9.9.9.9' })) === '41.33.10.7');
+check('وكيل داخلي + TRUST_PROXY=1: بياخد عنوان العميل الحقيقي',
+  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); delete process.env.TRUST_PROXY; return v; })() === '197.61.20.5');
+check('ووكيل داخلي بلا TRUST_PROXY: بيرجع عنوان الوكيل مش هيدر ممكن يكون مزوّر',
+  clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })) === '::1');
+check('وفي الإنتاج بلا متغيّر: الوكيل موثوق افتراضيًا (نفس افتراضي config.trustProxy)',
+  (() => {
+    const env = process.env.NODE_ENV; process.env.NODE_ENV = 'production';
+    const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' }));
+    if (env === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = env;
+    return v === '197.61.20.5';
+  })());
+check('وعنوان داخلي في XFF نفسه مش بيتاخد كعميل',
+  (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '10.0.0.9' })); delete process.env.TRUST_PROXY; return v; })() === '::1');
+
 // ---------- 47) حساب الترتيب نفسه (دالة نقية) ----------
 const mkRank = (id: string, pct: number | null, final = true) => ({ student_id: id, percent: pct, subjects: [{ final }] });
 const three = [mkRank('a', 91), mkRank('b', 78), mkRank('c', 78), mkRank('d', 60)];

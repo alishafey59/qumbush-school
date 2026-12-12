@@ -179,8 +179,26 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
 
       // إيقاف فحص المفاتيح الأجنبية داخل المعاملة لو الدور يسمح (مالك القاعدة).
       // لو ما سمحش، الإدخال بيمشي بترتيب الآباء قبل الأبناء وهو كافي.
+      // `set local session_replication_role = replica` محتاج superuser. على Neon
+      // (neondb_owner) مش superuser، والجملة كانت بتفشل **وتجهّض المعاملة كلها**
+      // (25P02)، فالاسترجاع كله كان بيرجّع ٥٠٠. فبنسأل الأول، ولو مسموح بنستخدم
+      // savepoint عشان أي فشل مايقتلش المعاملة.
       let replica = false;
-      try { await tx.exec(`set local session_replication_role = replica`); replica = true; } catch { replica = false; }
+      const forceNoReplica = process.env.RESTORE_FORCE_NO_REPLICA === '1';
+      if (!forceNoReplica) {
+        const su = await tx.query<{ rolsuper: boolean }>(`select rolsuper from pg_roles where rolname = current_user`);
+        if (su.rows[0]?.rolsuper) {
+          await tx.exec('savepoint sp_replica');
+          try {
+            await tx.exec(`set local session_replication_role = replica`);
+            await tx.exec('release savepoint sp_replica');
+            replica = true;
+          } catch {
+            await tx.exec('rollback to savepoint sp_replica');
+            replica = false;
+          }
+        }
+      }
 
       // بيانات الدخول الحالية: تُقرأ قبل المسح وتُعاد بعد الإدخال.
       // الملف ما فيهوش هاشات، فبدون كده الاسترجاع كان هيقفل كل حسابات المدرسة

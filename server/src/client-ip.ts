@@ -7,8 +7,11 @@
  *     (يعني العنوان اللي بيتكلم معانا فعليًا واحد من نطاقاتهم). لو حد وصّل
  *     للخادم مباشرة وكتب الهيدر بنفسه، الهيدر بيتجاهَل.
  *  2. الفولباك هو `req.socket.remoteAddress` — عنوان الـTCP الحقيقي.
- *  3. `X-Forwarded-For` **مش داخل في الحساب خالص**. اتجرّب فعليًا: بعد ما اتقفل
- *     الـIP، ٣ محاولات بـXFF مختلف كل مرة عدّت (401) والقفل اتحايل عليه.
+ *  3. `X-Forwarded-For` بيتصدّق **بشرطين مع بعض**: الاتصال نفسه جاي من عنوان
+ *     داخلي (يعني إحنا ورا وكيل داخلي زي راوتر Render، مش قدام العميل)،
+ *     و`TRUST_PROXY=1` (وده الافتراضي في الإنتاج). اتصال مباشر من عنوان عام
+ *     بيهمل الهيدر تمامًا — اتجرّب: بعد ما اتقفل الـIP، ٣ محاولات بـXFF مختلف
+ *     كل مرة عدّت (401) والقفل اتحايل عليه.
  *
  * ليه مش `req.ip`: `req.ip` بيحترم `trust proxy`، و`trust proxy=1` بياخد العنصر
  * **قبل الأخير** من XFF — يعني اللي العميل كتبه. لو رجّعنا له كفولباك، الثقب
@@ -92,11 +95,29 @@ export const peerAddress = (req: any): string | null => {
 export const isTrustedProxy = (addr: string | null): boolean =>
   !!addr && TRUSTED.some((cidr) => inCidr(addr, cidr));
 
+/**
+ * عناوين داخلية: loopback أو شبكات خاصة. لو الاتصال نفسه جاي من واحد منها،
+ * يبقى إحنا ورا وكيل داخلي (زي راوتر Render) مش قدام العميل مباشرة.
+ */
+const PRIVATE_RANGES = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'];
+export const isPrivateAddress = (ip: string | null): boolean =>
+  !!ip && PRIVATE_RANGES.some((cidr) => inCidr(ip, cidr));
+
 export function clientIp(req: any): string | null {
   const peer = peerAddress(req);
-  const header = req?.headers?.['cf-connecting-ip'];
-  if (typeof header === 'string' && header.trim() && isTrustedProxy(peer)) {
-    return header.trim().slice(0, 64);
+  const cf = req?.headers?.['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim() && isTrustedProxy(peer)) {
+    return cf.trim().slice(0, 64);
+  }
+  // وكيل داخلي معروف (TRUST_PROXY=1) + الاتصال نفسه من عنوان داخلي:
+  // هنا بس نصدّق أول عنوان في X-Forwarded-For. غير كده (اتصال مباشر من
+  // عنوان عام) الهيدر بيتجاهَل زي الأول — عشان مايتحايلش على القفل.
+  const xff = req?.headers?.['x-forwarded-for'];
+  // نفس افتراضي config.trustProxy: في الإنتاج الوكيل موثوق إلا لو TRUST_PROXY=0.
+  const trustProxy = process.env.TRUST_PROXY ? process.env.TRUST_PROXY === '1' : process.env.NODE_ENV === 'production';
+  if (trustProxy && isPrivateAddress(peer) && typeof xff === 'string') {
+    const first = xff.split(',')[0]?.trim() ?? '';
+    if (first && !isPrivateAddress(first) && /^[0-9a-fA-F:.]+$/.test(first)) return first.slice(0, 64);
   }
   return peer ? peer.slice(0, 64) : null;
 }

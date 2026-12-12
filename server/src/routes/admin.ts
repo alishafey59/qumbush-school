@@ -1473,11 +1473,19 @@ export function adminRoutes(db: Db): Router {
     const tmp = (req as any).file?.path as string | undefined;
     const settings = await getSettings(db);
     const budget = Math.max(1, Number(settings.file_budget_mb ?? 300)) * 1024 * 1024;
-    // ذروة الرام أثناء الاسترجاع: الرقم اللي بيتقاس على الحي، مش تخمين.
-    const rssNow = () => Math.round(process.memoryUsage().rss / 1048576);
-    const rssBase = rssNow();
-    let rssPeak = rssBase;
-    const sampler = setInterval(() => { rssPeak = Math.max(rssPeak, rssNow()); }, 100);
+    // ذروة الرام: من الكيرنل مش من setInterval. المؤقّتات مش بتتنفّذ أثناء الشغل
+    // المتزامن (قراءة/كتابة PGlite بتوقف الـevent loop)، فأول عيّنة بتيجي بعد ما
+    // الشغل خلص. VmHWM في /proc/self/status هي أعلى RSS وصلت له العملية —
+    // وبنصفّرها بـclear_refs قبل العملية عشان الرقم يخص الاسترجاع ده لوحده.
+    const readMem = (key: 'VmHWM' | 'VmRSS'): number => {
+      try {
+        const m = new RegExp(`${key}:\\s+(\\d+)`).exec(fs.readFileSync('/proc/self/status', 'utf8'));
+        return m ? Math.round(Number(m[1]) / 1024) : 0;
+      } catch { return 0; }
+    };
+    const resetPeak = () => { try { fs.writeFileSync('/proc/self/clear_refs', '5'); } catch { /* مش مسموح */ } };
+    const rssBase = readMem('VmRSS');
+    resetPeak();
     let dir: string | null = null;
     try {
       if (String(req.body?.confirm ?? '') !== RESTORE_CONFIRM_WORD) {
@@ -1498,15 +1506,15 @@ export function adminRoutes(db: Db): Router {
         },
         ip: clientIp(req)
       });
-      const memPeakMb = Math.max(0, rssPeak - rssBase);
-      console.log(`  استرجاع: ${result.files} ملف · ذروة الرام +${memPeakMb} ميجا (أساس ${rssBase} ميجا)`);
+      const peak = readMem('VmHWM') || readMem('VmRSS');
+      const memPeakMb = Math.max(0, peak - rssBase);
+      console.log(`  استرجاع: ${result.files} ملف · ذروة الرام +${memPeakMb} ميجا (أساس ${rssBase} ميجا، قمة ${peak})`);
       ok(res, {
         ...result,
-        memory: { baseMb: rssBase, peakMb: rssPeak, deltaMb: memPeakMb },
+        memory: { baseMb: rssBase, peakMb: peak, deltaMb: memPeakMb },
         restoredFrom: { schoolName: summary.schoolName, exportedAt: summary.exportedAt, students: summary.students, classes: summary.classes }
       });
     } finally {
-      clearInterval(sampler);
       if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* اتنضف */ } }
       if (tmp) { try { fs.unlinkSync(tmp); } catch { /* اتمسح */ } }
     }
