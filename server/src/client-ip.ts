@@ -103,21 +103,51 @@ const PRIVATE_RANGES = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0
 export const isPrivateAddress = (ip: string | null): boolean =>
   !!ip && PRIVATE_RANGES.some((cidr) => inCidr(ip, cidr));
 
+const looksLikeIp = (v: string): boolean =>
+  v4ToInt(v) !== null || v6Groups(v) !== null;
+
+/** أول عنوان **عام** في سلسلة X-Forwarded-For، بعد استبعاد العناوين الداخلية. */
+const firstPublicHop = (xff: unknown): string | null => {
+  if (typeof xff !== 'string' || !xff.trim()) return null;
+  for (const raw of xff.split(',')) {
+    const hop = raw.trim().replace(/^\[|\]$/g, '');
+    if (!looksLikeIp(hop)) continue;
+    if (isPrivateAddress(hop)) continue;
+    return hop;
+  }
+  return null;
+};
+
+/**
+ * عنوان العميل الحقيقي. القاعدة ما بتعتمدش على عدد الـhops خالص:
+ *
+ *  1. الاتصال نفسه جاي من نطاق Cloudflare → `CF-Connecting-IP`، ولو مش موجود
+ *     أول عنوان عام في XFF.
+ *  2. الاتصال نفسه جاي من عنوان **داخلي** (راوتر Render/وكيل محلي) والوكيل
+ *     موثوق (`TRUST_PROXY` مش `0`) → `CF-Connecting-IP`، ولو مش موجود أول عنوان
+ *     **عام** في XFF بعد استبعاد الداخلية. سبب الاستبعاد: سلسلة زي
+ *     `::1, 10.0.0.5, 197.61.20.5` كانت زمان بترجع `::1`، فيصير كل الناس
+ *     بیتحسبوا على عنوان واحد (ده اللي قفل المدرسة على الحي).
+ *  3. الاتصال جاي من عنوان **عام** (مش Cloudflare ومش داخلي) → عنوان الاتصال
+ *     نفسه، وكل الهيدرز بتتجاهَل. ده اللي بيمنع التزوير: اللي بيوصل للأصل
+ *     مباشرة ويكتب XFF بنفسه مايقدرش يختار عنوانه.
+ *  4. مفيش عنوان حقيقي في السلسلة → عنوان الاتصال.
+ */
 export function clientIp(req: any): string | null {
   const peer = peerAddress(req);
-  const cf = req?.headers?.['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf.trim() && isTrustedProxy(peer)) {
-    return cf.trim().slice(0, 64);
+  const cfHeader = req?.headers?.['cf-connecting-ip'];
+  const cf = typeof cfHeader === 'string' && looksLikeIp(cfHeader.trim()) ? cfHeader.trim() : null;
+  const fromChain = firstPublicHop(req?.headers?.['x-forwarded-for']);
+
+  if (isTrustedProxy(peer)) return (cf ?? fromChain ?? peer ?? '').slice(0, 64) || null;
+
+  // TRUST_PROXY=0 يقفل الثقة صراحةً؛ أي قيمة تانية (1، 3، …) أو الإنتاج = موثوق.
+  // عدد الـhops مالوش دخل: القرار على نوع عنوان الـpeer مش على عدّاد.
+  const trustProxy = process.env.TRUST_PROXY !== '0'
+    && (process.env.TRUST_PROXY !== undefined || process.env.NODE_ENV === 'production');
+  if (trustProxy && isPrivateAddress(peer)) {
+    return (cf ?? fromChain ?? peer ?? '').slice(0, 64) || null;
   }
-  // وكيل داخلي معروف (TRUST_PROXY=1) + الاتصال نفسه من عنوان داخلي:
-  // هنا بس نصدّق أول عنوان في X-Forwarded-For. غير كده (اتصال مباشر من
-  // عنوان عام) الهيدر بيتجاهَل زي الأول — عشان مايتحايلش على القفل.
-  const xff = req?.headers?.['x-forwarded-for'];
-  // نفس افتراضي config.trustProxy: في الإنتاج الوكيل موثوق إلا لو TRUST_PROXY=0.
-  const trustProxy = process.env.TRUST_PROXY ? process.env.TRUST_PROXY === '1' : process.env.NODE_ENV === 'production';
-  if (trustProxy && isPrivateAddress(peer) && typeof xff === 'string') {
-    const first = xff.split(',')[0]?.trim() ?? '';
-    if (first && !isPrivateAddress(first) && /^[0-9a-fA-F:.]+$/.test(first)) return first.slice(0, 64);
-  }
+
   return peer ? peer.slice(0, 64) : null;
 }

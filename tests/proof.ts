@@ -1982,6 +1982,55 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
 
 
 
+// ---------- 39-ب) القفل لكل عنوان، مش للمدرسة كلها ----------
+// العطل اللي حصل على الحي: السلسلة كانت بترجع ::1 للكل، فعدّاد واحد اتقفل
+// والمدرسة كلها بقت 429. الفحص ده بيمشي على الـroute الحقيقي: ١٠ غلطات من
+// عنوان واحد تقفله، وعنوان تاني لسه ياخد 401.
+// ملاحظة: كل محاولة باسم مستخدم مختلف، لأن قفل **الاسم** حاجة تانية (٥ غلطات
+// على نفس الاسم بتقفله لأي IP) وهنا بنعزل عدّاد العنوان.
+{
+  process.env.TRUST_PROXY = '1';
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  await q(`delete from login_attempts where identifier like 'staff:no-such-ip-%'`);
+  let n = 0;
+  const tryFrom = (xff: string) => fetch(`${BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': xff },
+    body: JSON.stringify({ mode: 'staff', identifier: `no-such-ip-${n++}`, secret: 'WrongPass123' })
+  });
+  const seq: number[] = [];
+  for (let i = 0; i < 12; i++) seq.push((await tryFrom('41.65.1.1')).status);
+  const firstLock = seq.findIndex((st) => st === 429);
+  check('١٠ غلطات من عنوان واحد بتقفله (429)', firstLock === 10, `statuses=${seq.join(',')}`);
+  const otherA = (await tryFrom('41.65.2.2')).status;
+  const otherB = (await tryFrom('41.65.3.3')).status;
+  check('وعنوان تاني لسه 401 مش 429 — القفل مش عالمي', otherA === 401 && otherB === 401, `${otherA},${otherB}`);
+  const perIp = (await q(`select key, count from throttle_counters where key like 'login:ip:41.65.%' order by key`)).rows;
+  check('وكل عنوان ليه عدّاد منفصل باسمه (٣ عدّادات: ١٠ و١ و١)',
+    perIp.length === 3 && perIp.map((r: any) => `${r.key}=${r.count}`).join(',') ===
+      'login:ip:41.65.1.1=10,login:ip:41.65.2.2=1,login:ip:41.65.3.3=1',
+    JSON.stringify(perIp));
+  const logged = (await q(`select distinct ip from audit_logs where action = 'auth.login_failed' and ip like '41.65.%'`)).rows;
+  check('والعنوان المسجّل في سجل العمليات هو عنوان العميل مش ::1 (control: ٣ عناوين)',
+    logged.length === 3, JSON.stringify(logged.map((r: any) => r.ip)));
+  // السلسلة اللي كسرت الحي: ::1 و10.x قبل العنوان الحقيقي
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  await tryFrom('::1, 10.0.0.7, 41.65.9.9');
+  const chainKeys = (await q(`select key from throttle_counters where key like 'login:ip:%'`)).rows.map((r: any) => r.key);
+  check('سلسلة فيها ::1 و10.x بتتحسب على العنوان العام (مش ::1)',
+    chainKeys.length === 1 && chainKeys[0] === 'login:ip:41.65.9.9', JSON.stringify(chainKeys));
+  // ووكيل مش موثوق (TRUST_PROXY مش متظبط في التطوير): الـXFF بيترمي، والعدّاد
+  // بيتحسب على عنوان الاتصال نفسه — يعني اللي بيكتب XFF بنفسه مايختارش عنوانه.
+  delete process.env.TRUST_PROXY;
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  await tryFrom('41.65.7.7');
+  const spoofKeys = (await q(`select key from throttle_counters where key like 'login:ip:%'`)).rows.map((r: any) => r.key);
+  check('بلا TRUST_PROXY: XFF بيتجاهَل والعدّاد على عنوان الاتصال (مش 41.65.7.7)',
+    spoofKeys.length === 1 && !spoofKeys[0].includes('41.65.7.7'), JSON.stringify(spoofKeys));
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  await q(`delete from login_attempts where identifier like 'staff:no-such-ip-%'`);
+}
+
 // ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------
 // آخر فحص في الملف عن قصد: بيقفل الـIP بتاع الجلسة الاختبارية، فلازم يكون بعد
 // كل تسجيل دخول تاني. لو حطيته في النص هيفشل فحوص مش قصّرها.
@@ -2043,9 +2092,12 @@ check('من peer عادي: هيدر cf-connecting-ip بيتجاهَل (مش تز
 check('من peer داخل Cloudflare: الهيدر هو العنوان',
   clientIp(fakeReq('172.64.0.5', { 'cf-connecting-ip': '203.0.113.9' })) === '203.0.113.9',
   String(clientIp(fakeReq('172.64.0.5', { 'cf-connecting-ip': '203.0.113.9' }))));
-check('x-forwarded-for مش داخل في الحساب إطلاقًا',
-  clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' })) === '172.64.0.5',
+check('من peer تابع لـCloudflare وبلا CF-Connecting-IP: أول عنوان عام في XFF',
+  clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' })) === '9.9.9.9',
   String(clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' }))));
+check('ونفس الـpeer لو السلسلة داخلية كلها: بيرجع عنوان الـpeer',
+  clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '::1, 10.0.0.4' })) === '172.64.0.5',
+  String(clientIp(fakeReq('172.64.0.5', { 'x-forwarded-for': '::1, 10.0.0.4' }))));
 check('IPv4-داخل-IPv6 بيتفكّك',
   clientIp(fakeReq('::ffff:41.33.10.7')) === '41.33.10.7', String(clientIp(fakeReq('::ffff:41.33.10.7'))));
 check('عنوان IPv6 داخل نطاق Cloudflare يُعرف',
@@ -2133,6 +2185,19 @@ check('وكيل داخلي + TRUST_PROXY=1: بياخد عنوان العميل �
   (() => { process.env.TRUST_PROXY = '1'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); delete process.env.TRUST_PROXY; return v; })() === '197.61.20.5');
 check('ووكيل داخلي بلا TRUST_PROXY: بيرجع عنوان الوكيل مش هيدر ممكن يكون مزوّر',
   clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })) === '::1');
+check('TRUST_PROXY=3 (عدد hops أكبر من السلسلة) لسه بيوصل العنوان الحقيقي — مش ::1',
+  (() => { process.env.TRUST_PROXY = '3'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); process.env.TRUST_PROXY = '1'; return v; })() === '197.61.20.5');
+check('سلسلة فيها ::1 و10.x و172.16 قبل العنوان العام: بياخد العام',
+  clientIp(fakeReq2('::1', { 'x-forwarded-for': '::1, 10.0.0.7, 172.16.5.4, 197.61.20.5' })) === '197.61.20.5',
+  String(clientIp(fakeReq2('::1', { 'x-forwarded-for': '::1, 10.0.0.7, 172.16.5.4, 197.61.20.5' }))));
+check('وسلسلة داخلية بالكامل (مفيش عنوان حقيقي): بيرجع عنوان الاتصال',
+  clientIp(fakeReq2('::1', { 'x-forwarded-for': '::1, 10.0.0.7' })) === '::1');
+check('CF-Connecting-IP من ورا وكيل داخلي موثوق بياخده',
+  clientIp(fakeReq2('::1', { 'cf-connecting-ip': '197.61.20.9', 'x-forwarded-for': '10.0.0.3' })) === '197.61.20.9');
+check('ونفس الهيدر من عنوان عام بيترمي (تزوير)',
+  clientIp(fakeReq2('41.33.10.7', { 'cf-connecting-ip': '197.61.20.9' })) === '41.33.10.7');
+check('TRUST_PROXY=0 بيقفل الثقة صراحةً حتى من وكيل داخلي',
+  (() => { process.env.TRUST_PROXY = '0'; const v = clientIp(fakeReq2('::1', { 'x-forwarded-for': '197.61.20.5' })); process.env.TRUST_PROXY = '1'; return v; })() === '::1');
 check('وفي الإنتاج بلا متغيّر: الوكيل موثوق افتراضيًا (نفس افتراضي config.trustProxy)',
   (() => {
     const env = process.env.NODE_ENV; process.env.NODE_ENV = 'production';
