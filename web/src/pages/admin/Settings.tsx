@@ -13,6 +13,9 @@ export default function AdminSettings() {
   const [restoreMsg, setRestoreMsg] = useState('');
   const [confirmWord, setConfirmWord] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  // نسخة الأمان: الرد مابقاش بيرجّع الملفات (كان بيرجّعها كلها للرام)، فالضمانة
+  // إن المدير ينزّل نسخة قبل الاسترجاع. الزرار مايفتحش غير بعد التنزيل.
+  const [downloadedBackup, setDownloadedBackup] = useState(false);
   const [preview, setPreview] = useState<any>(null);
   const [safetyNote, setSafetyNote] = useState('');
   const [toast, setToast] = useState('');
@@ -48,51 +51,41 @@ export default function AdminSettings() {
       }
       const blob = await res.blob();
       const cd = res.headers.get('Content-Disposition') ?? '';
-      const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? 'qumbush-backup.json';
+      const name = /filename="([^"]+)"/.exec(cd)?.[1] ?? 'qumbush-backup.zip';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = name; a.click();
       URL.revokeObjectURL(url);
+      setDownloadedBackup(true);
       setToast('تم تنزيل النسخة الاحتياطية على جهازك');
     } catch (e2: any) { setErr(e2.message ?? 'تعذّر التنزيل'); } finally { setDlBusy(false); }
-  };
-
-  const saveJson = (data: unknown, name: string) => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url; a.download = name; a.click();
-    URL.revokeObjectURL(url);
   };
 
   const pickRestoreFile = async (f: File | null) => {
     setRestoreFile(f); setPreview(null); setRestoreMsg(''); setSafetyNote(''); setErr('');
     if (!f) return;
-    try {
-      const parsed = JSON.parse(await f.text());
-      if (parsed?.format !== 'qumbush-backup') { setErr('الملف ده مش نسخة احتياطية من هذا النظام'); setRestoreFile(null); return; }
-      setPreview({
-        exportedAt: parsed.exportedAt,
-        schoolName: parsed.schoolName,
-        students: parsed?.counts?.students ?? 0,
-        grades: parsed?.counts?.grades ?? 0,
-        tables: parsed?.tables ? Object.keys(parsed.tables).length : 0,
-        files: Array.isArray(parsed.files) ? parsed.files.length : 0
-      });
-    } catch { setErr('الملف تالف أو مش JSON صالح'); setRestoreFile(null); }
+    // المعاينة من غير ما نفك الـzip: بنقرا أول بايتات نتأكد إنه zip،
+    // والسيرفر هو اللي بيتحقق من المحتوى وقت الاسترجاع.
+    const head = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+    const isZip = head[0] === 0x50 && head[1] === 0x4b;
+    if (!isZip) { setErr('الملف ده مش نسخة احتياطية (.zip) من هذا النظام'); setRestoreFile(null); return; }
+    setPreview({ exportedAt: '', schoolName: '', students: 0, grades: 0, tables: 0, files: 0, size: f.size });
   };
 
   const doRestore = async () => {
     if (!restoreFile) { setErr('اختر ملف النسخة أولًا'); return; }
     if (confirmWord.trim() !== 'استرجاع') { setErr('اكتب كلمة «استرجاع» في خانة التأكيد'); return; }
+    if (!downloadedBackup) { setErr('نزّل نسخة احتياطية من الوضع الحالي الأول — دي شبكة الأمان لو الملف غلط'); return; }
     if (!window.confirm('هيتم مسح بيانات المدرسة الحالية كلها واستبدالها ببيانات الملف. متأكد؟')) return;
     setRestoreBusy(true); setErr(''); setRestoreMsg('');
     try {
-      const parsed = JSON.parse(await restoreFile.text());
-      const r = await api.post<{ totalRows: number; files: number; safetyBackup?: unknown }>('/admin/backup/restore', { confirm: 'استرجاع', backup: parsed });
-      if (r.safetyBackup) {
-        saveJson(r.safetyBackup, `qumbush-before-restore-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
-        setSafetyNote('ونزلت نسخة أمان من الوضع اللي كان قبل الاسترجاع على جهازك.');
-      }
+      const fd = new FormData();
+      fd.append('confirm', 'استرجاع');
+      fd.append('backup', restoreFile, restoreFile.name);
+      const res = await fetch('/api/admin/backup/restore', { method: 'POST', credentials: 'same-origin', body: fd });
+      const body: any = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) throw new Error(body?.error?.message ?? 'تعذّر الاسترجاع');
+      const r = body.data as { totalRows: number; files: number };
       setRestoreMsg(`تم الاسترجاع: ${r.totalRows} صف و${r.files} ملف.`);
       setConfirmWord(''); setRestoreFile(null); setPreview(null);
     } catch (e2: any) { setErr(e2.message ?? 'تعذّر الاسترجاع'); } finally { setRestoreBusy(false); }
@@ -196,7 +189,7 @@ export default function AdminSettings() {
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="ملف النسخة الاحتياطية (.json)">
               <div className="flex items-center gap-2">
-                <input id="restore-file" type="file" accept="application/json,.json" className="sr-only"
+                <input id="restore-file" type="file" accept=".zip,application/zip" className="sr-only"
                   onChange={(e) => pickRestoreFile(e.target.files?.[0] ?? null)} />
                 <label htmlFor="restore-file" className="btn-ghost cursor-pointer whitespace-nowrap">اختار ملف النسخة</label>
                 <span className="truncate text-xs font-bold text-slate-600">

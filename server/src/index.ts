@@ -1,5 +1,5 @@
 import { config } from './config.js';
-import { getDb, migrate } from './db.js';
+import { getDb, migrate, dbContext } from './db.js';
 import { createApp } from './app.js';
 import { importLegacyFiles } from './file-store.js';
 
@@ -8,7 +8,8 @@ const applied = await migrate(db);
 
 // ملفات المدرسة بقت في الداتابيز؛ اللي اتخزن على القرص قبل كده بيتنقل هنا مرة واحدة
 try {
-  const moved = await importLegacyFiles(db);
+  // بدور المالك صراحةً: الاستيراد بيقرا ملفات كل الفصول، مش اللي المستخدم شايفه
+  const moved = await dbContext.run({ profileId: null, asOwner: true }, () => importLegacyFiles(db));
   if (moved.imported || moved.missing) {
     console.log(`  ملفات اتنقلت للداتابيز: ${moved.imported}${moved.missing ? ` (${moved.missing} مفقودة على القرص)` : ''}`);
   }

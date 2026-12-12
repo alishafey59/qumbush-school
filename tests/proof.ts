@@ -9,6 +9,7 @@
  * لا يمكن أن يظهر فيه أصلًا. هذا الفحص يحتاج PostgreSQL حقيقي (DB_MODE=postgres).
  */
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { getDb, migrate, dbContext } from '../server/src/db.js';
 import { createApp } from '../server/src/app.js';
@@ -18,6 +19,8 @@ import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import { notify } from '../server/src/notify.js';
 import { rankOf } from '../server/src/results.js';
 import * as XLSX from 'xlsx';
+import * as archiverNs from 'archiver';
+import yauzl from 'yauzl';
 import { clientIp, isTrustedProxy } from '../server/src/client-ip.js';
 import type { AddressInfo } from 'node:net';
 
@@ -979,6 +982,62 @@ check('الرفع الجديد يتوقف برسالة واضحة = 400 storage_
   blockedUpload.status === 400 && blockedUpload.body?.error?.code === 'storage_full', JSON.stringify(blockedUpload.body?.error ?? {}));
 const stillDl = await admin('GET', `/files/${dbFile.body?.data?.id}/download`);
 check('والتحميل لسه شغال والمساحة ممتلئة = 200', stillDl.status === 200, String(stillDl.status));
+// ---------- 49) ثغرة file_blob: نفس هجوم المراجع ----------
+// المراجع أثبت إن طالب من فصل تاني قرا بايتات ملف مش بتاعه، ومن غير جلسة كمان،
+// لأن file_blob كانت SECURITY DEFINER بلا فحص جوّاها. الحد بقى في الداتابيز.
+const foreignFileId = uploaded.body?.data?.id;
+const ownFileId2 = ownFile?.id;
+const aProfile = (await q(`select profile_id from students where id=$1`, [A.id])).rows[0].profile_id;
+
+const steal = await asStudent(aProfile, () => db.query<{ d: Buffer | null }>(`select file_blob($1) as d`, [foreignFileId]));
+check('طالب من فصل تاني مايقراش بايتات ملف مش بتاعه (هجوم المراجع)', steal.rows[0]?.d == null,
+  `طول البايتات=${steal.rows[0]?.d?.length ?? 'null'}`);
+const ownClassUpload = await admin('POST', '/files', {
+  title: 'ملف فصله', classId: ownClass.id, visibility: 'class',
+  filename: 'mine.txt', mimeType: 'text/plain', dataBase64: Buffer.from('محتوى فصله').toString('base64')
+});
+const legitRead = await asStudent(aProfile, () => db.query<{ d: Buffer | null }>(`select file_blob($1) as d`, [ownClassUpload.body?.data?.id]));
+check('ونفس الطالب يقرا ملف فصله عادي (ضابط موجب: البايتات موجودة)',
+  !!legitRead.rows[0]?.d && legitRead.rows[0].d!.length > 0, String(legitRead.rows[0]?.d?.length ?? 'null'));
+
+let noSessionBlocked = false;
+try {
+  const r = await dbContext.run({ profileId: null }, () => db.query<{ d: Buffer | null }>(`select file_blob($1) as d`, [foreignFileId]));
+  noSessionBlocked = r.rows[0]?.d == null;
+} catch { noSessionBlocked = true; }
+check('ومن غير جلسة خالص مايقراش البايتات (هجوم المراجع)', noSessionBlocked);
+
+// استبدال محتوى ملف مش بتاعه
+const karimBlobProfile = (await q(`select p.id from profiles p join teachers t on t.profile_id=p.id where p.username='t.karim'`)).rows[0].id;
+const adminBlobProfile = (await q(`select id from profiles where username='admin'`)).rows[0].id;
+const beforeHash = (await q(`select sha256 from file_blobs where file_id=$1`, [foreignFileId])).rows[0]?.sha256;
+let foreignStore = 'ok';
+try {
+  await dbContext.run({ profileId: karimBlobProfile }, () => db.query(`select store_file_blob($1, $2)`, [foreignFileId, Buffer.from('hacked')]));
+} catch { foreignStore = 'denied'; }
+const afterHash = (await q(`select sha256 from file_blobs where file_id=$1`, [foreignFileId])).rows[0]?.sha256;
+check('مدرس مش صاحب الملف مايستبدلش محتواه', foreignStore === 'denied' && afterHash === beforeHash,
+  `النتيجة=${foreignStore} hash ${beforeHash === afterHash ? 'لم يتغير' : 'اتغير'}`);
+const adminStore = await dbContext.run({ profileId: adminBlobProfile }, () =>
+  db.query(`select store_file_blob($1, $2)`, [foreignFileId, Buffer.from('نسخة المدير')]).then(() => 'ok').catch(() => 'denied'));
+check('والمدير لسه بيخزن عادي (ضابط موجب)', adminStore === 'ok', adminStore);
+
+// دوال مساعدة بتاخد معرّف فصل
+const foreignClassId = ownClass.id;
+const karimClasses = (await q(`select class_id from teacher_assignments where teacher_id = (select t.id from teachers t join profiles p on p.id=t.profile_id where p.username='t.karim') limit 1`)).rows[0].class_id;
+const rosterForeign = await dbContext.run({ profileId: karimBlobProfile }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [foreignClassId]));
+const rosterOwn = await dbContext.run({ profileId: karimBlobProfile }, () =>
+  db.query<{ n: number }>(`select count(*)::int as n from class_enrollments($1)`, [karimClasses]));
+check('مدرس مايقراش قايمة فصل مش بتاعه من الدالة', rosterForeign.rows[0].n === 0, String(rosterForeign.rows[0].n));
+check('وقايمة فصله لسه شغالة (ضابط موجب: > 0)', rosterOwn.rows[0].n > 0, String(rosterOwn.rows[0].n));
+const countForeign = await dbContext.run({ profileId: karimBlobProfile }, () =>
+  db.query<{ n: number }>(`select class_active_students($1) as n`, [foreignClassId]));
+const countOwn = await dbContext.run({ profileId: karimBlobProfile }, () =>
+  db.query<{ n: number }>(`select class_active_students($1) as n`, [karimClasses]));
+check('وعدد طلاب فصل مش بتاعه = 0', Number(countForeign.rows[0].n) === 0, String(countForeign.rows[0].n));
+check('وعدد طلاب فصله لسه بيظهر (ضابط موجب: > 0)', Number(countOwn.rows[0].n) > 0, String(countOwn.rows[0].n));
+
 const gradesStill = await admin('GET', '/admin/grades/review');
 check('والدرجات لسه شغالة والمساحة ممتلئة = 200', gradesStill.status === 200, String(gradesStill.status));
 await admin('PATCH', '/admin/settings', { file_budget_mb: 300 });
@@ -1453,16 +1512,105 @@ const del = await admin('DELETE', `/admin/teacher-absences/${absId}`);
 const covLeft = (await q(`select count(*)::int as n from lesson_coverages where absence_id=$1`, [absId])).rows[0].n;
 check('إلغاء الغياب بيشيل حصصه المكشوفة', del.status === 200 && covLeft === 0, String(covLeft));
 
+// ---------- 50) سقف صفوف الاستيراد + قيد سباق البديل ----------
+// ملف أكبر من السقف لازم يترفض **قبل** بناء المصفوفة، وملف بحجم فصل عادي لازم يعدّي.
+const hugeRows = Array.from({ length: 5000 }, (_, i) => ({ 'كود الطالب': `X${i}`, 'اسم الطالب': 'طالب', 'الدرجة': '10', 'ملاحظة': '' }));
+const hugeWs = XLSX.utils.json_to_sheet(hugeRows, { header: ['كود الطالب', 'اسم الطالب', 'الدرجة', 'ملاحظة'] });
+const hugeWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(hugeWb, hugeWs, 'درجات');
+const hugeBuf = XLSX.write(hugeWb, { type: 'buffer', bookType: 'xlsx' });
+const tHuge0 = Date.now();
+const huge = await sciTeacher('POST', `/teacher/exams/${draftExam.id}/grades/import`, { fileBase64: hugeBuf.toString('base64'), dryRun: true });
+const hugeMs = Date.now() - tHuge0;
+check('ملف ٥٠٠٠ صف مرفوض قبل التحليل = 400 too_many_rows',
+  huge.status === 400 && huge.body?.error?.code === 'too_many_rows', JSON.stringify(huge.body?.error ?? {}));
+check('والرفض سريع (مفيش بناء مصفوفة الملف كله): أقل من ٣ ثواني', hugeMs < 3000, `${hugeMs}ms`);
+// ملف بأعمدة غلط وفيه صفوف فوق السقف: لازم يرفضه السقف أولًا — ده بيثبت إن السقف قبل التحليل
+const hugeBadWs = XLSX.utils.json_to_sheet(hugeRows.map((r) => ({ 'كود': r['كود الطالب'], 'درجة': '10' })));
+const hugeBadWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(hugeBadWb, hugeBadWs, 'درجات');
+const hugeBad = await sciTeacher('POST', `/teacher/exams/${draftExam.id}/grades/import`, {
+  fileBase64: XLSX.write(hugeBadWb, { type: 'buffer', bookType: 'xlsx' }).toString('base64'), dryRun: true
+});
+check('سقف الصفوف بيتطبّق قبل فحص الأعمدة (يعني قبل التحليل فعلًا)',
+  hugeBad.status === 400 && hugeBad.body?.error?.code === 'too_many_rows', JSON.stringify(hugeBad.body?.error ?? {}));
+// الضابط الموجب: ملف بحجم فصل عادي لسه بيعدّي
+const normalRows = (await q(`select s.student_code, p.full_name from enrollments e join students s on s.id=e.student_id join profiles p on p.id=s.profile_id where e.class_id=$1 and e.status='active'`, [draftExam.class_id])).rows
+  .map((r: any) => ({ 'كود الطالب': r.student_code, 'اسم الطالب': r.full_name, 'الدرجة': '12', 'ملاحظة': '' }));
+const normalWs = XLSX.utils.json_to_sheet(normalRows, { header: ['كود الطالب', 'اسم الطالب', 'الدرجة', 'ملاحظة'] });
+const normalWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(normalWb, normalWs, 'درجات');
+const normalImport = await sciTeacher('POST', `/teacher/exams/${draftExam.id}/grades/import`, {
+  fileBase64: XLSX.write(normalWb, { type: 'buffer', bookType: 'xlsx' }).toString('base64'), dryRun: true
+});
+check('وملف بحجم فصل عادي لسه بيعدّي (control: صفوف سليمة > 0)',
+  normalImport.status === 200 && Number(normalImport.body?.data?.preview?.valid ?? 0) > 0,
+  JSON.stringify(normalImport.body?.data?.preview ?? normalImport.body?.error ?? {}));
+
+// سباق تعيين البديل: القيد في القاعدة، مش الفحص في الكود بس
+const raceSlot = (await q(`select lc.id, lc.lesson_date::text as d, lc.period_no, lc.substitute_teacher_id
+  from lesson_coverages lc where lc.status='assigned' limit 1`)).rows[0];
+let raceBlocked = false;
+try {
+  await q(`insert into lesson_coverages (absence_id, slot_id, lesson_date, period_no, class_id, subject_id, absent_teacher_id, substitute_teacher_id, status, assigned_at)
+           select absence_id, slot_id, lesson_date, period_no, class_id, subject_id, absent_teacher_id, substitute_teacher_id, 'assigned', now()
+             from lesson_coverages where id = $1`, [raceSlot.id]);
+} catch { raceBlocked = true; }
+check('القاعدة نفسها بتمنع حجز البديل في نفس الحصة مرتين (قيد فريد)', raceBlocked,
+  'المحاولة عدّت من غير قيد');
 // ---------- 31) النسخة الاحتياطية: تصدير، مسح، استرجاع، ومقارنة أعداد ----------
 // القاعدة هنا: نسخة ما اتجرّبتش استرجاع = مش موجودة. فبنمسح فعليًا ونرجّع.
 const studentsBefore = (await q(`select count(*)::int as n from students`)).rows[0].n;
 const sheetGradesBefore = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 const attendanceBefore = (await q(`select count(*)::int as n from attendance`)).rows[0].n;
 const filesOnDiskBefore = fs.existsSync(config.storageDir) ? fs.readdirSync(config.storageDir).sort() : [];
-const dump = await admin('GET', '/admin/backup');
-const backup = dump.body;
-check('المدير ينزّل نسخة احتياطية = 200 وملف من هذا النظام',
-  dump.status === 200 && backup?.format === 'qumbush-backup', JSON.stringify(backup?.error ?? dump.status));
+// النسخة بقت ملف zip متدفّق، والاسترجاع رفع multipart — مش JSON في الـbody
+// ملفات تخلّي النسخة تعدّي ٨ ميجا — ده الرقم اللي كان بيرجّع 413 قبل كده
+for (let i = 0; i < 3; i++) {
+  await admin('POST', '/files', {
+    title: `حشو ${i}`, classId: otherClass.id, visibility: 'class',
+    // بايتات عشوائية: ملفات متكررة بتتضغط جدًا فالنسخة تطلع صغيرة ومتقيسش الحد الحقيقي
+    filename: `pad${i}.bin`, mimeType: 'text/plain', dataBase64: crypto.randomBytes(3 * 1024 * 1024).toString('base64')
+  });
+}
+const dlRes = await fetch(BASE + '/admin/backup', { headers: { cookie: admin.cookie() } });
+const zipBytes = Buffer.from(await dlRes.arrayBuffer());
+check('المدير ينزّل نسخة احتياطية = 200 وملف zip',
+  dlRes.status === 200 && String(dlRes.headers.get('content-type') ?? '').includes('zip') && zipBytes.length > 0,
+  `${dlRes.status} ${zipBytes.length}`);
+check('ونسخة أكبر من ٨ ميجا بتتنزّل عادي (مفيش 413)', zipBytes.length > 8 * 1024 * 1024, `${Math.round(zipBytes.length / 1024 / 1024)} ميجا`);
+const zpath = path.join('/tmp', `qumbush-backup-test-${Date.now()}.zip`);
+fs.writeFileSync(zpath, zipBytes);
+const zipEntries = await new Promise<string[]>((resolve, reject) => {
+  const names: string[] = [];
+  yauzl.open(zpath, { lazyEntries: true }, (e: any, z: any) => {
+    if (e || !z) return reject(e ?? new Error('zip'));
+    z.readEntry();
+    z.on('entry', (en: any) => { names.push(String(en.fileName)); z.readEntry(); });
+    z.on('end', () => resolve(names));
+    z.on('error', reject);
+  });
+});
+const backup = await new Promise<any>((resolve, reject) => {
+  yauzl.open(zpath, { lazyEntries: true }, (e: any, z: any) => {
+    if (e || !z) return reject(e ?? new Error('zip'));
+    z.readEntry();
+    z.on('entry', (en: any) => {
+      if (String(en.fileName) !== 'backup.json') { z.readEntry(); return; }
+      z.openReadStream(en, (err2: any, st: any) => {
+        const ch: Buffer[] = [];
+        st.on('data', (c: Buffer) => ch.push(c));
+        st.on('end', () => { try { resolve(JSON.parse(Buffer.concat(ch).toString('utf8'))); } catch (x) { reject(x); } });
+      });
+    });
+    z.on('error', reject);
+  });
+});
+check('النسخة فيها ملف تعريف من هذا النظام',
+  backup?.format === 'qumbush-backup', JSON.stringify(backup?.format ?? null));
+check('وفيها ملف backup.json جوه الـzip (control)', zipEntries.includes('backup.json'), JSON.stringify(zipEntries.slice(0, 4)));
+const fileEntries = zipEntries.filter((n) => n.startsWith('files/'));
+check('وفيها بايتات ملفات المدرسة كملفات جوه الـzip (control > 0)', fileEntries.length > 0, String(fileEntries.length));
 const tableCount = backup?.tables ? Object.keys(backup.tables).length : 0;
 check('النسخة فيها جداول المدرسة (control > 20)', tableCount > 20, String(tableCount));
 check('عدد الطلاب في النسخة = عددهم في القاعدة (control > 0)',
@@ -1470,7 +1618,6 @@ check('عدد الطلاب في النسخة = عددهم في القاعدة (c
 check('النسخة فيها الدرجات والحضور (control > 0)',
   sheetGradesBefore > 0 && backup?.counts?.grades === sheetGradesBefore && attendanceBefore > 0 && backup?.counts?.attendance === attendanceBefore,
   `درجات ${backup?.counts?.grades}/${sheetGradesBefore} حضور ${backup?.counts?.attendance}/${attendanceBefore}`);
-check('النسخة فيها بايتات الملفات المرفوعة (control > 0)', Array.isArray(backup?.files) && backup.files.length > 0, String(backup?.files?.length));
 const exportedProfiles = (backup?.tables?.profiles ?? []) as any[];
 const exportedCodes = (backup?.tables?.student_codes ?? []) as any[];
 check('النسخة فيها ملفات المستخدمين (control > 0)', exportedProfiles.length > 0, String(exportedProfiles.length));
@@ -1488,6 +1635,25 @@ check('ملف النسخة مش بيتكتب على قرص السيرفر',
 check('المدرس ممنوع من النسخة = 403', (await teacher('GET', '/admin/backup')).status === 403);
 check('الطالب ممنوع من النسخة = 403', (await studentA2('GET', '/admin/backup')).status === 403);
 
+// رفع النسخة multipart
+const restoreWith = async (c: any, filePath: string, confirm: string) => {
+  const fd = new FormData();
+  fd.append('confirm', confirm);
+  fd.append('backup', new Blob([fs.readFileSync(filePath)]), path.basename(filePath));
+  const r = await fetch(BASE + '/admin/backup/restore', { method: 'POST', headers: { cookie: c.cookie() }, body: fd });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+// نسخة من نظام تاني: zip فيه backup.json غلط
+const wrongZip = path.join('/tmp', `qumbush-wrong-${Date.now()}.zip`);
+{
+  const out = fs.createWriteStream(wrongZip);
+  const z = new (archiverNs as any).ZipArchive();
+  z.pipe(out);
+  z.append(Buffer.from(JSON.stringify({ format: 'not-ours', tables: {} }), 'utf8'), { name: 'backup.json' });
+  await z.finalize();
+  await new Promise((r) => out.on('close', r));
+}
+
 // مسح فعلي لبيانات حقيقية + تعديل بيانات، وبعدين استرجاع
 await q(`delete from grades`);
 await q(`delete from attendance`);
@@ -1496,21 +1662,22 @@ await q(`update students set guardian_phone = '01000000000' where id = $1`, [abs
 const wipedGrades = (await q(`select count(*)::int as n from grades`)).rows[0].n;
 check('المسح قبل الاسترجاع نجح (شاهد: صفر درجات)', wipedGrades === 0, String(wipedGrades));
 
-const noConfirm = await admin('POST', '/admin/backup/restore', { backup });
+const noConfirm = await restoreWith(admin, zpath, 'غلط');
 check('استرجاع بلا كلمة التأكيد مرفوض = 400', noConfirm.status === 400, JSON.stringify(noConfirm.body?.error ?? {}));
 check('والبيانات ما اتلمستش (لسه ممسوحة)', (await q(`select count(*)::int as n from grades`)).rows[0].n === 0);
-const wrongFormat = await admin('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup: { format: 'not-ours', tables: {} } });
+const wrongFormat = await restoreWith(admin, wrongZip, 'استرجاع');
 check('ملف من نظام تاني مرفوض = 400', wrongFormat.status === 400, JSON.stringify(wrongFormat.body?.error ?? {}));
-check('الاسترجاع ممنوع على المدرس = 403',
-  (await teacher('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup })).status === 403);
+check('الاسترجاع ممنوع على المدرس = 403', (await restoreWith(teacher, zpath, 'استرجاع')).status === 403);
 
 const adminHashBefore = (await q(`select password_hash from profiles where username = 'admin'`)).rows[0]?.password_hash;
-const restored = await admin('POST', '/admin/backup/restore', { confirm: 'استرجاع', backup });
+const restored = await restoreWith(admin, zpath, 'استرجاع');
 check('الاسترجاع نجح', restored.status === 200, JSON.stringify(restored.body?.error ?? ''));
 const safety = (restored.body?.data as any)?.safetyBackup;
-check('الاسترجاع بيرجّع نسخة أمان من الوضع اللي قبل المسح',
-  safety?.format === 'qumbush-backup' && Object.keys(safety?.tables ?? {}).length > 20,
-  JSON.stringify(safety?.counts?.students ?? null));
+// نسخة الأمان في الرد بقت أعداد بس: تحميل الملفات في الرد كان بيرجّعها كلها للرام.
+// الضمانة الحقيقية إن المدير ينزّل نسخة قبل الاسترجاع (الشاشة بتمنع غير كده).
+check('الاسترجاع بيرجّع ملخّص نسخة الأمان (نوع + أعداد)',
+  safety?.format === 'qumbush-backup' && Number(safety?.counts?.students) === studentsBefore,
+  JSON.stringify(safety?.counts ?? null));
 check('نسخة الأمان بتصوّر الحالة قبل الاسترجاع فعلًا (الدرجات كانت ممسوحة)',
   safety?.counts?.grades === 0 && safety?.counts?.students === studentsBefore,
   `درجات ${safety?.counts?.grades} / طلاب ${safety?.counts?.students} من ${studentsBefore}`);

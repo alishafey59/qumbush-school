@@ -44,6 +44,9 @@ export async function createApp(db: Db) {
   // لازم قبل أي قراءة لـreq.ip: من غيره كل الطلبات جاية من IP الـproxy،
   // فحدّ المحاولات يبقى عدّادًا واحدًا للمدرسة كلها (يقفل الجميع) أو بلا معنى.
   if (config.trustProxy > 0) app.set('trust proxy', config.trustProxy);
+  // استيراد درجات إكسل بيشيل ملف أكبر من ٨ ميجا، فلازم محلّل أوسع **قبل** العام
+  // (الحد اللي كان متحط في المسار نفسه كان كود ميت لأن العام بيرفض الأول).
+  app.use('/api/teacher/exams/:examId/grades/import', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
 

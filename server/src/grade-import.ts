@@ -15,6 +15,13 @@ import { badRequest } from './http.js';
 
 export const TEMPLATE_HEADERS = ['كود الطالب', 'اسم الطالب', 'الدرجة', 'ملاحظة'] as const;
 
+/**
+ * سقف صفوف الملف. ٥٠٠ صف كريم لفصل ٦٠ طالب (٨ أضعاف).
+ * السقف بيتطبّق **قبل** بناء المصفوفة الكاملة: بنقرا الورقة بـsheetRows محدود،
+ * فملف ٥٠ ألف صف بيترفض من غير ما نبنيه في الرام أصلًا.
+ */
+export const MAX_IMPORT_ROWS = 500;
+
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 /** يوحّد الأرقام والفواصل العربية، ويقصّ المسافات. */
 export function normalizeCell(raw: unknown): string {
@@ -42,11 +49,24 @@ export interface ImportPreview {
 export interface ParsedGrade { studentId: string; code: string; name: string; score: number | null; absent: boolean; note: string | null; empty: boolean }
 
 export function parseWorkbook(buf: Buffer, students: { student_id: string; student_code: string; full_name: string }[], maxScore: number) {
-  const wb = XLSX.read(buf, { type: 'buffer' });
+  // sheetRows = السقف + صف الرأس + واحد زيادة: كفاية لنعرف إن الملف تعدّى السقف
+  // من غير ما نحمّل باقي الصفوف في الرام.
+  const wb = XLSX.read(buf, { type: 'buffer', sheetRows: MAX_IMPORT_ROWS + 2 });
   const sheetName = wb.SheetNames[0];
   if (!sheetName) throw badRequest('الملف مفيهوش أي ورقة', 'empty_file');
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName], { defval: '' });
+  const sheet = wb.Sheets[sheetName];
+  const declared = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']) : null;
+  // !fullref بيوصف الورقة الأصلية قبل التقطيع لو المتاحة (SheetJS 0.20+)
+  const full = (sheet as any)['!fullref'] ? XLSX.utils.decode_range((sheet as any)['!fullref']) : declared;
+  const dataRows = full ? full.e.r - full.s.r : 0;
+  if (dataRows > MAX_IMPORT_ROWS) {
+    throw badRequest(`الملف فيه ${dataRows} صف — الحد الأقصى ${MAX_IMPORT_ROWS} صف للاستيراد الواحد. قسّمه على ملفين.`, 'too_many_rows');
+  }
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
   if (!rows.length) throw badRequest('الملف مفيهوش صفوف بيانات', 'empty_file');
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw badRequest(`الملف فيه ${rows.length} صف — الحد الأقصى ${MAX_IMPORT_ROWS} صف.`, 'too_many_rows');
+  }
 
   const headers = Object.keys(rows[0]).map((h) => normalizeCell(h));
   const required = ['كود الطالب', 'الدرجة'];
@@ -98,28 +118,33 @@ export async function applyImport(
   rows: ParsedGrade[],
   actorId: string
 ): Promise<{ created: number; updated: number; absent: number; untouched: number }> {
+  // كل الكتابة في معاملة واحدة، ودفعة واحدة: قبل كده كان استعلامين لكل صف
+  // (٥٠ ألف صف = ١٠٠ ألف استعلام بيقفل مسار كتابة الدرجات كله).
+  const live = rows.filter((r) => !r.empty);
+  const untouched = rows.length - live.length;
+  const absent = live.filter((r) => r.absent).length;
+  if (!live.length) return { created: 0, updated: 0, absent: 0, untouched };
+
+  const ids = live.map((r) => r.studentId);
+  const scores = live.map((r) => (r.absent ? null : r.score));
+  const notes = live.map((r) => (r.absent ? 'غائب' : r.note));
+
   return db.tx(async (tx) => {
-    let created = 0, updated = 0, absent = 0, untouched = 0;
-    for (const r of rows) {
-      if (r.empty) { untouched++; continue; }
-      const existing = await tx.query(`select id from grades where exam_id = $1 and student_id = $2`, [examId, r.studentId]);
-      if (r.absent) absent++;
-      if (existing.rows[0]) {
-        await tx.query(
-          `update grades set score = $2, review_note = $3 where id = $1`,
-          [existing.rows[0].id, r.absent ? null : r.score, r.absent ? 'غائب' : r.note]
-        );
-        updated++;
-      } else {
-        await tx.query(
-          `insert into grades (exam_id, student_id, score, status, entered_by, review_note)
-           values ($1,$2,$3,'draft',$4,$5)`,
-          [examId, r.studentId, r.absent ? null : r.score, actorId, r.absent ? 'غائب' : r.note]
-        );
-        created++;
-      }
-    }
-    return { created, updated, absent, untouched };
+    // صف واحد لكل طالب في القايمة، بأعمدة مصفوفات: insert ... select unnest
+    const existing = await tx.query<{ n: number }>(
+      `select count(*)::int as n from grades where exam_id = $1 and student_id = any($2::uuid[])`,
+      [examId, ids]
+    );
+    const updated = Number(existing.rows[0]?.n ?? 0);
+    await tx.query(
+      `insert into grades (exam_id, student_id, score, status, entered_by, review_note)
+       select $1, t.student_id, t.score, 'draft', $4, t.note
+         from unnest($2::uuid[], $3::float8[], $5::text[]) as t(student_id, score, note)
+       on conflict (exam_id, student_id) do update
+         set score = excluded.score, review_note = excluded.review_note`,
+      [examId, ids, scores, actorId, notes]
+    );
+    return { created: live.length - updated, updated, absent, untouched };
   });
 }
 

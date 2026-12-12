@@ -84,7 +84,8 @@ async function insertOrder(db: Db, tables: string[]): Promise<string[]> {
   return out;
 }
 
-export async function buildBackup(db: Db, schoolName: string): Promise<BackupFile> {
+export async function buildBackup(db: Db, schoolName: string, opts: { includeFiles?: boolean } = {}): Promise<BackupFile> {
+  const includeFiles = opts.includeFiles !== false;
   return dbContext.run({ profileId: null, asOwner: true }, async () => {
     const tables = await tableNames(db);
     const data: Record<string, Record<string, unknown>[]> = {};
@@ -109,8 +110,16 @@ export async function buildBackup(db: Db, schoolName: string): Promise<BackupFil
     }
     const mig = await db.query<{ version: string }>('select version from schema_migrations order by version');
 
-    // بايتات الملفات المرفوعة: بدونها النسخة ناقصة (الميتاداتا في القاعدة والباقي على القرص)
+    // بايتات الملفات المرفوعة: بدونها النسخة ناقصة.
+    // includeFiles=false بيُستخدم في تنزيل الـzip: البايتات بتتكتب هناك ملف ملف،
+    // فمفيش مصفوفة في الرام ولا JSON.stringify لحجم الملفات كله.
     const files: BackupFileData[] = [];
+    if (!includeFiles) {
+      return {
+        format: BACKUP_FORMAT, formatVersion: BACKUP_VERSION, exportedAt: new Date().toISOString(),
+        schoolName, migrations: mig.rows.map((r) => r.version), tables: data, files: [], counts
+      };
+    }
     const listed = new Set<string>();
     for (const row of data.educational_files ?? []) {
       const rel = String((row as any).storage_path ?? '');
@@ -236,13 +245,15 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
       // الملفات: تُكتب بعد نجاح الإدخال، داخل نفس المعاملة (لو فشل أي شيء ترجع القاعدة كما كانت)
       let files = 0;
       const root = path.resolve(config.storageDir);
-      for (const f of (payload.files ?? []) as BackupFileData[]) {
+      for (const f of (payload.files ?? []) as (BackupFileData & { path?: string })[]) {
         const rel = String(f?.storagePath ?? '');
         if (!rel || rel.includes('/') || rel.includes('\\') || rel.includes('..')) continue;
         const abs = path.resolve(root, rel);
         if (!abs.startsWith(root)) continue;
         fs.mkdirSync(root, { recursive: true });
-        const bytes = Buffer.from(String(f.base64 ?? ''), 'base64');
+        // إما base64 في الـJSON (نسخة قديمة) أو ملف مؤقت اتكتب من الـzip.
+        // الملف المؤقت بيقرأ هنا لوحده، فمفيش أكثر من ملف واحد في الرام.
+        const bytes = f.path ? fs.readFileSync(f.path) : Buffer.from(String(f.base64 ?? ''), 'base64');
         fs.writeFileSync(abs, bytes);
         // والمكان الحقيقي بقى الداتابيز: نرجّعها للجدول كمان
         const fid = await db.query(`select id from educational_files where storage_path = $1 limit 1`, [rel]);
