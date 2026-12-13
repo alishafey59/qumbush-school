@@ -2342,6 +2342,112 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
     String(link).slice(0, 80));
 }
 
+// ---------- 39-هـ) المصروفات ----------
+// بند → دفعة جزئية → متأخرات بالمتبقي → إيصال. وبعدها الإلغاء (بلا حذف).
+{
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const fAdmin = client();
+  const fAdminLogin = await fAdmin('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير لفحص المصروفات', fAdminLogin.status === 200, String(fAdminLogin.status));
+
+  const feeCls = (await q(`select c.id, c.name from classes c join enrollments e on e.class_id = c.id
+                            where e.status = 'active' group by c.id, c.name having count(*) > 1 limit 1`)).rows[0];
+  const feeStudent = (await q(`select s.id, p.full_name from enrollments e join students s on s.id = e.student_id
+                                join profiles p on p.id = s.profile_id
+                               where e.class_id = $1 and e.status = 'active' and s.status = 'active' limit 1`, [feeCls.id])).rows[0];
+  check('شاهد: فصل فيه أكتر من طالب وطالب مختار', !!feeCls?.id && !!feeStudent?.id);
+
+  const itemRes = await fAdmin('POST', '/fees/items', {
+    name: 'مصروفات الترم الأول', amount: 1500, scope: 'class', classId: feeCls.id, dueDate: todayInCairo()
+  });
+  check('المدير يعرّف بند مصروفات = 201', itemRes.status === 201, JSON.stringify(itemRes.body?.error ?? {}));
+  const itemId = itemRes.body?.data?.id;
+
+  const badItem = await fAdmin('POST', '/fees/items', { name: 'بند بلا فصل', amount: 100, scope: 'class', dueDate: todayInCairo() });
+  check('بند لفصل من غير فصل مرفوض = 400', badItem.status === 400, String(badItem.status));
+
+  const outsBefore = await fAdmin('GET', '/fees/outstanding');
+  const rowBefore = (outsBefore.body?.data?.students ?? []).find((x: any) => x.student_id === feeStudent.id);
+  check('الطالب ظهر في المتأخرات بالمبلغ كامل (control: ١٥٠٠)',
+    Number(rowBefore?.remaining) === 1500 && Number(outsBefore.body?.data?.count) > 0,
+    JSON.stringify(rowBefore ?? {}));
+
+  const payRes = await fAdmin('POST', '/fees/payments', {
+    studentId: feeStudent.id, itemId, amount: 500, paidAt: todayInCairo(), method: 'cash', note: 'دفعة أولى'
+  });
+  check('تسجيل دفعة جزئية ٥٠٠ = 201 مع رقم إيصال',
+    payRes.status === 201 && /^R-\d{4}-\d{6}$/.test(String(payRes.body?.data?.receiptNo ?? '')),
+    JSON.stringify(payRes.body?.data ?? payRes.body?.error ?? {}));
+  const payId = payRes.body?.data?.id;
+
+  const outsAfter = await fAdmin('GET', '/fees/outstanding');
+  const rowAfter = (outsAfter.body?.data?.students ?? []).find((x: any) => x.student_id === feeStudent.id);
+  check('والمتبقي بقى ١٠٠٠ (مستحق − مدفوع)', Number(rowAfter?.remaining) === 1000, JSON.stringify(rowAfter ?? {}));
+
+  const card = await fAdmin('GET', `/fees/students/${feeStudent.id}`);
+  check('كارت الطالب بيورّي المستحق والمدفوع والمتبقي',
+    Number(card.body?.data?.due) === 1500 && Number(card.body?.data?.paid) === 500 && Number(card.body?.data?.remaining) === 1000,
+    JSON.stringify(card.body?.data ?? {}));
+
+  const sumRes = await fAdmin('GET', '/fees/summary');
+  check('الملخص: محصّل الشهر فيه الـ٥٠٠ والمتأخرات فيها الـ١٠٠٠',
+    Number(sumRes.body?.data?.collected) >= 500 && Number(sumRes.body?.data?.outstanding) >= 1000,
+    JSON.stringify(sumRes.body?.data ?? {}));
+
+  const paysList = await fAdmin('GET', '/fees/payments');
+  const receiptRow = (paysList.body?.data?.payments ?? []).find((p: any) => p.id === payId);
+  check('الإيصال ظاهر ببياناته (طالب، مبلغ، طريقة، مستلم)',
+    !!receiptRow && Number(receiptRow.amount) === 500 && receiptRow.method === 'cash' && !!receiptRow.recorded_by_name,
+    JSON.stringify(receiptRow ?? {}));
+
+  // الصلاحيات
+  const fTeach = client();
+  await q(`update profiles set password_hash = $1::text, must_change_password = false where username = 't.salah'`,
+    [hashSecret('Fees-Check-2026')]);
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const fTeachLogin = await fTeach('POST', '/auth/login', { mode: 'staff', identifier: 't.salah', secret: 'Fees-Check-2026' });
+  check('شاهد: دخول مدرس لفحص منع المصروفات', fTeachLogin.status === 200, String(fTeachLogin.status));
+  check('المدرس ممنوع من المتأخرات = 403', (await fTeach('GET', '/fees/outstanding')).status === 403);
+  check('المدرس ممنوع من تسجيل دفعة = 403',
+    (await fTeach('POST', '/fees/payments', { studentId: feeStudent.id, amount: 100, paidAt: todayInCairo(), method: 'cash' })).status === 403);
+  const fGuard = client();
+  await staffLogin(fGuard, 'g.mahmoud');
+  check('ولي الأمر ممنوع من متأخرات المدرسة = 403', (await fGuard('GET', '/fees/outstanding')).status === 403);
+  const gFees = await fGuard('GET', '/guardian/fees');
+  check('ولي الأمر يشوف متبقي أبنائه بس = 200',
+    gFees.status === 200 && Array.isArray(gFees.body?.data?.children), String(gFees.status));
+  const gIds = (gFees.body?.data?.children ?? []).map((c: any) => c.student_id);
+  const myKids = (await q(`select student_id from guardian_students where guardian_id = (select id from guardians limit 1)`)).rows.map((x: any) => x.student_id);
+  check('ومافيش طالب برّه أبنائه في ردّه', gIds.every((id: string) => myKids.includes(id)), JSON.stringify(gIds));
+
+  // الحد في الداتابيز نفسها
+  const gProfFee = (await q(`select profile_id from guardians limit 1`)).rows[0].profile_id;
+  let dbDenied = false;
+  try { await dbContext.run({ profileId: gProfFee }, () => db.query(`select * from fee_outstanding(null)`)); }
+  catch (e: any) { dbDenied = String(e?.code) === '42501'; }
+  check('الدالة نفسها بترفض غير المدير (42501) — والمدير بيرجّع صفوف', dbDenied && (outsAfter.body?.data?.count ?? 0) > 0);
+
+  // ممنوع الحذف
+  const del = await fAdmin('DELETE', `/fees/payments/${payId}`);
+  check('حذف دفعة مرفوض (بلا حذف أصلًا) = 400', del.status === 400, String(del.status));
+  const stillThere = (await q(`select count(*)::int as n from fee_payments where id = $1`, [payId])).rows[0].n;
+  check('والصف لسه موجود بعد محاولة الحذف (control > 0)', Number(stillThere) === 1, String(stillThere));
+
+  // الإلغاء المسجّل
+  const voidNoReason = await fAdmin('POST', `/fees/payments/${payId}/void`, { reason: '' });
+  check('إلغاء بلا سبب مرفوض = 400', voidNoReason.status === 400, String(voidNoReason.status));
+  const voided = await fAdmin('POST', `/fees/payments/${payId}/void`, { reason: 'اتسجلت بالغلط على طالب تاني' });
+  check('الإلغاء بسبب بينجح = 200', voided.status === 200, JSON.stringify(voided.body?.error ?? {}));
+  const outsVoid = await fAdmin('GET', '/fees/outstanding');
+  const rowVoid = (outsVoid.body?.data?.students ?? []).find((x: any) => x.student_id === feeStudent.id);
+  check('بعد الإلغاء المتبقي رجع ١٥٠٠', Number(rowVoid?.remaining) === 1500, JSON.stringify(rowVoid ?? {}));
+  const voidRow = (await q(`select voided_by_name, void_reason from fee_payments where id = $1`, [payId])).rows[0];
+  check('والإلغاء مسجّل باسم اللي عمله وسببه',
+    !!voidRow?.voided_by_name && String(voidRow?.void_reason ?? '').includes('بالغلط'), JSON.stringify(voidRow ?? {}));
+  const feeAudit = Number((await q(`select count(*)::int as n from audit_logs where action in ('fee.item_created','fee.payment_recorded','fee.payment_voided')`)).rows[0].n);
+  check('والتلات عمليات مسجّلة في سجل العمليات (control > 0)', feeAudit >= 3, String(feeAudit));
+}
+
 // ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------
 // آخر فحص في الملف عن قصد: بيقفل الـIP بتاع الجلسة الاختبارية، فلازم يكون بعد
 // كل تسجيل دخول تاني. لو حطيته في النص هيفشل فحوص مش قصّرها.

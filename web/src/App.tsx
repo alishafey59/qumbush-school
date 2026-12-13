@@ -10,6 +10,8 @@ import AdminGrades from './pages/admin/Grades';
 import AdminAudit from './pages/admin/Audit';
 import AdminSettings from './pages/admin/Settings';
 import AdminAbsences from './pages/admin/Absences';
+import AdminFees from './pages/admin/Fees';
+import FeeReceipt from './pages/admin/FeeReceipt';
 import Followups from './pages/shared/Followups';
 import FollowupsPrint from './pages/shared/FollowupsPrint';
 import TeacherDashboard from './pages/teacher/Dashboard';
@@ -64,6 +66,8 @@ export default function App() {
       <Route path="/admin" element={<Guard role="admin"><AdminDashboard /></Guard>} />
       <Route path="/admin/students" element={<Guard role="admin"><AdminStudents /></Guard>} />
       <Route path="/admin/daily" element={<Guard role="admin"><DailyRegister /></Guard>} />
+      <Route path="/admin/fees" element={<Guard role="admin"><AdminFees /></Guard>} />
+      <Route path="/admin/fees/receipt/:id" element={<Guard role="admin"><FeeReceipt /></Guard>} />
       <Route path="/admin/followups" element={<Guard role="admin"><Followups role="admin" /></Guard>} />
       <Route path="/admin/followups/print" element={<Guard role="admin"><FollowupsPrint /></Guard>} />
       <Route path="/admin/notifications" element={<Guard role="admin"><AdminNotifications /></Guard>} />
