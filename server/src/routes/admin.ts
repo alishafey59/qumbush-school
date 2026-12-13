@@ -1651,9 +1651,15 @@ export function adminRoutes(db: Db): Router {
       const peak = readMem('VmHWM') || readMem('VmRSS');
       const memPeakMb = Math.max(0, peak - rssBase);
       console.log(`  استرجاع: ${result.files} ملف · ذروة الرام +${memPeakMb} ميجا (أساس ${rssBase} ميجا، قمة ${peak})`);
+      // رسالة صريحة للمدير عن حالة بيانات الدخول — الحسابات اللي رجعت من غير
+      // كلمة سر مش هيدخلوا، ولازم يتقال ده في نفس الرد.
+      const credentialsNote = result.credentials === 'restored'
+        ? 'كلمات سر المدرسين والطلاب وأولياء الأمور رجعت مع النسخة، والدخول شغال عادي.'
+        : 'الحسابات رجعت من غير كلمات سر، لأن مفتاح النسخة مش موجود. وزّع أكواد جديدة للمدرسين والطلاب.';
       ok(res, {
         ...result,
         memory: { baseMb: rssBase, peakMb: peak, deltaMb: memPeakMb },
+        credentialsNote,
         restoredFrom: { schoolName: summary.schoolName, exportedAt: summary.exportedAt, students: summary.students, classes: summary.classes }
       });
     } finally {

@@ -10,6 +10,8 @@ import AdminGrades from './pages/admin/Grades';
 import AdminAudit from './pages/admin/Audit';
 import AdminSettings from './pages/admin/Settings';
 import AdminAbsences from './pages/admin/Absences';
+import Followups from './pages/shared/Followups';
+import FollowupsPrint from './pages/shared/FollowupsPrint';
 import TeacherDashboard from './pages/teacher/Dashboard';
 import TeacherAttendance from './pages/teacher/Attendance';
 import TeacherGradeEntry from './pages/teacher/GradeEntry';
@@ -62,6 +64,8 @@ export default function App() {
       <Route path="/admin" element={<Guard role="admin"><AdminDashboard /></Guard>} />
       <Route path="/admin/students" element={<Guard role="admin"><AdminStudents /></Guard>} />
       <Route path="/admin/daily" element={<Guard role="admin"><DailyRegister /></Guard>} />
+      <Route path="/admin/followups" element={<Guard role="admin"><Followups role="admin" /></Guard>} />
+      <Route path="/admin/followups/print" element={<Guard role="admin"><FollowupsPrint /></Guard>} />
       <Route path="/admin/notifications" element={<Guard role="admin"><AdminNotifications /></Guard>} />
       <Route path="/admin/staff" element={<Guard role="admin"><AdminStaff /></Guard>} />
       <Route path="/admin/grades" element={<Guard role="admin"><AdminGrades /></Guard>} />
@@ -82,6 +86,8 @@ export default function App() {
       <Route path="/teacher" element={<Guard role="teacher"><TeacherDashboard /></Guard>} />
       <Route path="/teacher/attendance" element={<Guard role="teacher"><TeacherAttendance /></Guard>} />
       <Route path="/teacher/daily" element={<Guard role="teacher"><DailyRegister /></Guard>} />
+      <Route path="/teacher/followups" element={<Guard role="teacher"><Followups role="teacher" /></Guard>} />
+      <Route path="/teacher/followups/print" element={<Guard role="teacher"><FollowupsPrint /></Guard>} />
       <Route path="/teacher/exams/:examId/grades" element={<Guard role="teacher"><TeacherGradeEntry /></Guard>} />
       <Route path="/teacher/content" element={<Guard role="teacher"><ContentPage /></Guard>} />
       <Route path="/teacher/files" element={<Guard role="teacher"><FilesPage /></Guard>} />

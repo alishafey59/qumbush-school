@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { backupKeyConfigured, openSecrets, sealSecrets } from './backup-secrets.js';
 import { dbContext, type Db } from './db.js';
 import { badRequest } from './http.js';
 
@@ -46,6 +47,8 @@ export interface BackupFile {
   tables: Record<string, Record<string, unknown>[]>;
   files: BackupFileData[];
   counts: Record<string, number>;
+  /** هاشات الحسابات مشفّرة (اختياري: بيظهر لو BACKUP_KEY متظبط وقت التصدير). */
+  secretsEnc?: any;
 }
 
 async function tableNames(db: Db): Promise<string[]> {
@@ -116,10 +119,19 @@ export async function buildBackup(db: Db, schoolName: string, opts: { includeFil
     // includeFiles=false بيُستخدم في تنزيل الـzip: البايتات بتتكتب هناك ملف ملف،
     // فمفيش مصفوفة في الرام ولا JSON.stringify لحجم الملفات كله.
     const files: BackupFileData[] = [];
+    // هاشات الحسابات: مشفّرة بمفتاح BACKUP_KEY، وبتتحسب **قبل** أي return
+    // (المسار اللي بيستخدمه تنزيل النسخة والمسح بيرجع بدري، وكان بينساها).
+    let secretsEnc: any;
+    if (backupKeyConfigured()) {
+      const profs = await db.query<{ id: string; password_hash: string }>(`select id, password_hash from profiles`);
+      const codes = await db.query<{ id: string; pin_hash: string }>(`select id, pin_hash from student_codes`);
+      secretsEnc = sealSecrets({ profiles: profs.rows, codes: codes.rows });
+    }
     if (!includeFiles) {
       return {
         format: BACKUP_FORMAT, formatVersion: BACKUP_VERSION, exportedAt: new Date().toISOString(),
-        schoolName, migrations: mig.rows.map((r) => r.version), tables: data, files: [], counts
+        schoolName, migrations: mig.rows.map((r) => r.version), tables: data, files: [], counts,
+        ...(secretsEnc ? { secretsEnc } : {})
       };
     }
     const listed = new Set<string>();
@@ -146,12 +158,15 @@ export async function buildBackup(db: Db, schoolName: string, opts: { includeFil
       migrations: mig.rows.map((r) => r.version),
       tables: data,
       files,
-      counts
+      counts,
+      ...(secretsEnc ? { secretsEnc } : {})
     };
   });
 }
 
 export interface RestoreResult {
+  /** 'restored' = الهاشات رجعت من النسخة المشفّرة، 'missing_key' = النسخة فيها هاشات بس المفتاح مش موجود، 'none' = النسخة قديمة/بلا هاشات. */
+  credentials?: 'restored' | 'missing_key' | 'none';
   tables: Record<string, number>;
   files: number;
   totalRows: number;
@@ -236,13 +251,35 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
         }
       }
 
-      // إعادة بيانات الدخول للي كان موجود قبل الاسترجاع فقط؛ أي حساب جديد
-      // في الملف بياخد '!' (لازم إعادة إصدار كود/كلمة).
+      // إعادة بيانات الدخول: الأول من الهاشات المشفّرة في الملف (الحالة الكاملة)،
+      // وبعدها للي كان موجود قبل الاسترجاع. أي حساب لسه من غير هاش بياخد '!'
+      // ولازم إعادة إصدار — والرد بيقول للمدير كده بالنص.
+      let credentials: 'restored' | 'missing_key' | 'none' = 'none';
       for (const [id, hash] of keepProfiles) {
         await tx.query(`update profiles set password_hash = $2 where id = $1`, [id, hash]);
       }
       for (const [id, hash] of keepCodes) {
         await tx.query(`update student_codes set pin_hash = $2 where id = $1`, [id, hash]);
+      }
+
+      const sealed = payload?.secretsEnc ? openSecrets(payload.secretsEnc) : null;
+      if (sealed) {
+        for (const p of sealed.profiles ?? []) {
+          if (!p?.id || !p?.password_hash) continue;
+          await tx.query(`update profiles set password_hash = $2, must_change_password = false where id = $1`, [p.id, p.password_hash]);
+        }
+        for (const c of sealed.codes ?? []) {
+          if (!c?.id || !c?.pin_hash) continue;
+          await tx.query(`update student_codes set pin_hash = $2 where id = $1`, [c.id, c.pin_hash]);
+        }
+        credentials = 'restored';
+      } else if (payload?.secretsEnc) {
+        credentials = 'missing_key';
+      }
+      if (credentials !== 'restored') {
+        // من غير هاش: الحساب يبقى «لازم يغيّر كلمة السر» بدل ما يقفل بسكات
+        await tx.query(`update profiles set must_change_password = true
+                         where password_hash = '${NO_CREDENTIAL}' or password_hash is null`);
       }
 
       // تسلسلات المعرفات: الصفوف دخلت بمعرّفاتها الأصلية، فالتسلسل لازم يتقدّم
@@ -286,7 +323,7 @@ export async function restoreBackup(db: Db, payload: any): Promise<RestoreResult
         files++;
       }
 
-      return { tables: result, files, totalRows };
+      return { tables: result, files, totalRows, credentials };
     })
   );
 }

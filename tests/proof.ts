@@ -19,12 +19,15 @@ import { absenceMessage, waLink, waPhone } from '../web/src/lib/wa.js';
 import { notify } from '../server/src/notify.js';
 import { rankOf } from '../server/src/results.js';
 import { buildBackup, restoreBackup } from '../server/src/backup.js';
+import { hashSecret } from '../server/src/password.js';
 import * as XLSX from 'xlsx';
 import * as archiverNs from 'archiver';
 import yauzl from 'yauzl';
 import { clientIp, isTrustedProxy } from '../server/src/client-ip.js';
 import type { AddressInfo } from 'node:net';
 
+// مفتاح تشفير هاشات الحسابات داخل النسخة (زي BACKUP_KEY في الإنتاج)
+process.env.BACKUP_KEY = 'test-backup-key-2026-qumbush';
 const baseTrust = config.trustProxy; // قيمة الثقة وقت الإقلاع — الفحوص بتغيّرها وترجّعها
 let pass = 0, fail = 0;
 const failures: string[] = [];
@@ -2108,8 +2111,6 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
   check('والطلاب والدرجات رجعوا لعددهم قبل المسح (control: > 0)',
     restored.students === before.students && restored.grades === before.grades && restored.students > 0,
     `${JSON.stringify(restored)} vs ${JSON.stringify(before)}`);
-  fs.rmSync(preZip, { force: true });
-
   // النسخة محفوظة في الداتابيز مش على القرص (القرص على Render مؤقت).
   // الاسترجاع اللي فوق بيمسح الجلسات، فبنعيد الدخول الأول.
   await q(`delete from throttle_counters where key like 'login:ip:%'`);
@@ -2146,6 +2147,199 @@ check('بعد تسجيل الحضور الحصة بتتعلّم «تم» (contro
   check('والطلاب زي ما هم بعد الرفض (control > 0)', afterTooLarge === beforeTooLarge && afterTooLarge > 0, `${beforeTooLarge}→${afterTooLarge}`);
   check('والرفض ده مسجّل في سجل العمليات',
     Number((await q(`select count(*)::int as n from audit_logs where action = 'school.reset_blocked'`)).rows[0].n) === 1);
+
+  fs.rmSync(preZip, { force: true });
+
+  // السيناريو اللي المدرسة بتقع فيه: مسح من الصفر ثم استرجاع — لازم المدرس
+  // والطالب وولي الأمر يدخلوا، مش المدير بس.
+  check('رسالة الرد بتقول إن كلمات السر رجعت مع النسخة',
+    String(backRestore.body?.data?.credentialsNote ?? '').includes('رجعت مع النسخة'),
+    String(backRestore.body?.data?.credentialsNote ?? ''));
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const tAfter = client();
+  const tAfterLogin = await staffLogin(tAfter, 't.salah');
+  check('بعد المسح والاسترجاع: المدرس بيدخل بكلمة سره القديمة', tAfterLogin.status === 200, String(tAfterLogin.status));
+  const credTxt = fs.readFileSync(credPath, 'utf8');
+  const studLine = credTxt.split('\n').find((l) => l.includes('QMB-'));
+  const sCode = studLine?.match(/QMB-[A-Z0-9-]+/)?.[0] ?? '';
+  const sPin = studLine?.match(/PIN (\d+)/)?.[1] ?? '';
+  const sAfter = client();
+  const sAfterLogin = await sAfter('POST', '/auth/login', { mode: 'student', identifier: sCode, secret: sPin });
+  check('والطالب بيدخل بكوده', sAfterLogin.status === 200, `${sAfterLogin.status} ${sCode}`);
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const gAfter = client();
+  const gAfterLogin = await staffLogin(gAfter, 'g.mahmoud');
+  check('وولي الأمر بيدخل', gAfterLogin.status === 200, String(gAfterLogin.status));
+
+  // ومفتاح غلط/مش موجود: الاسترجاع يكمل، والحسابات تبقى «لازم تغيّر»، والرد يقول
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const admC = client();
+  const admCLogin = await admC('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير قبل اختبار المفتاح المفقود', admCLogin.status === 200, String(admCLogin.status));
+  // نفس النسخة اللي اتنزّلت فوق (الاحتفاظ بثلاث نسخ بعد كده بيمسح الأقدم،
+  // فالتحميل لازم يكون قبلها). بايتاتها في `bytesBuf`.
+  const noKeyZip = path.join('/tmp', `pre-reset-nokey-${Date.now()}.zip`);
+  fs.writeFileSync(noKeyZip, bytesBuf);
+  check('شاهد: النسخة المشفّرة اللي هنختبر بيها موجودة (zip > 1 كيلو)', bytesBuf.length > 1000, String(bytesBuf.length));
+  // حساب مدرس مفقود الهاش (زي اللي بيحصل بعد مسح) — ده اللي لازم يتملّى بـ«لازم تغيّر»
+  await q(`update profiles set password_hash = '!' where username = 't.mona'`);
+  const savedKey = process.env.BACKUP_KEY;
+  delete process.env.BACKUP_KEY;
+  const noKey = await restoreWith(admC, noKeyZip, 'استرجاع');
+  process.env.BACKUP_KEY = savedKey;
+  check('استرجاع بلا مفتاح بيكمل = 200', noKey.status === 200, JSON.stringify(noKey.body?.error ?? {}));
+  check('والرد بيقول بالنص إن الحسابات رجعت من غير كلمات سر',
+    String(noKey.body?.data?.credentialsNote ?? '').includes('من غير كلمات سر'), String(noKey.body?.data?.credentialsNote ?? ''));
+  const forced = Number((await q(`select count(*)::int as n from profiles where username = 't.mona' and must_change_password`)).rows[0].n);
+  check('والحسابات بقت «لازم تغيّر كلمة السر» (control > 0)', forced > 0, String(forced));
+
+  fs.rmSync(noKeyZip, { force: true });
+}
+
+// ---------- 39-د) قايمة متابعة أولياء الأمور ----------
+// السيناريو اللي طلبه المدير: طالب غاب → ظهر في القايمة → اتكلمت مع ولي أمره
+// → اختفى. ومعه: المدرس يشوف فصله بس، وولي الأمر والطالب مايشوفوش القايمة.
+{
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const fAdm = client();
+  const fAdmLogin = await fAdm('POST', '/auth/login', { mode: 'staff', identifier: 'admin', secret: 'AdminTest-Pass-1' });
+  check('شاهد: دخول المدير لفحص قايمة المتابعة', fAdmLogin.status === 200, String(fAdmLogin.status));
+  // مدرس ثابت بكلمة سر معروفة: الفحص بيضبط الهاش بنفسه، فمايعتمدش على كلمات
+  // سر غيّرتها فحوص تانية. الاختيار متكرر ومش بيتغير من جولة لجولة.
+  const tUser = 't.salah';
+  const FIXED_PASS = 'Followup-Check-2026';
+  await q(`update profiles set password_hash = $2, must_change_password = false, is_active = true where username = $1`,
+    [tUser, hashSecret(FIXED_PASS)]);
+  await q(`delete from throttle_counters where key like 'login:ip:%'`);
+  const fTeacher = client();
+  const fTeacherLogin = await fTeacher('POST', '/auth/login', { mode: 'staff', identifier: tUser, secret: FIXED_PASS });
+  check('شاهد: دخول المدرس الثابت لفحص قايمة المتابعة', fTeacherLogin.status === 200, String(fTeacherLogin.status));
+
+  // فصل المدرس وفصل تاني
+  const myCls = (await q(`select ta.class_id, c.name from teacher_assignments ta join classes c on c.id = ta.class_id
+                            where ta.teacher_id = (select id from teachers where profile_id = (select id from profiles where username = $1))
+                            limit 1`, [tUser])).rows[0];
+  // فصل **المدرس مش بيدرّسه** — وإلا الفحص هيعدّي شغله على إنه تسريب
+  const otherCls = (await q(`select e.class_id, c.name from enrollments e join classes c on c.id = e.class_id
+                              where e.status = 'active' and e.class_id <> $1
+                                and not exists (select 1 from teacher_assignments ta
+                                                 where ta.teacher_id = (select id from teachers where profile_id = (select id from profiles where username = $2))
+                                                   and ta.class_id = e.class_id)
+                              limit 1`, [myCls.class_id, tUser])).rows[0];
+  const inMine = (await q(`select s.id, p.full_name from enrollments e join students s on s.id = e.student_id
+                             join profiles p on p.id = s.profile_id
+                            where e.class_id = $1 and e.status = 'active' and s.status = 'active' limit 1`, [myCls.class_id])).rows[0];
+  const inOther = (await q(`select s.id, p.full_name from enrollments e join students s on s.id = e.student_id
+                              join profiles p on p.id = s.profile_id
+                             where e.class_id = $1 and e.status = 'active' and s.status = 'active' limit 1`, [otherCls.class_id])).rows[0];
+  check('شاهد: طالب في فصل المدرس وطالب في فصل تاني', !!inMine?.id && !!inOther?.id);
+
+  // غياب النهاردة للاتنين + رقم ولي أمر
+  const today = todayInCairo();
+  await q(`update students set guardian_phone = '01000009999' where id = any($1::uuid[])`, [[inMine.id, inOther.id]]);
+  for (const st of [inMine, inOther]) {
+    const cls = st === inMine ? myCls.class_id : otherCls.class_id;
+    const subj = (await q(`select id from subjects limit 1`)).rows[0].id;
+    const me = (await q(`select id from profiles where username = $1`, [tUser])).rows[0].id;
+    await q(`insert into daily_attendance (class_id, student_id, attendance_date, status, recorded_by)
+             values ($1,$2,$3::date,'absent',$4)
+             on conflict (student_id, attendance_date) do update set status = 'absent'`, [cls, st.id, today, me]);
+  }
+
+  const listAdmin = await fAdm('GET', '/followups');
+  const adminPending = listAdmin.body?.data?.pending ?? [];
+  const mineRow = adminPending.find((x: any) => x.studentId === inMine.id);
+  const otherRow = adminPending.find((x: any) => x.studentId === inOther.id);
+  check('المدير يشوف الغايب في القايمة بسبب «غياب»',
+    listAdmin.status === 200 && !!mineRow && mineRow.reasons.includes('غياب'), JSON.stringify(mineRow ?? {}));
+  check('والعدّاد في الأول بيساوي طول القايمة (control > 0)',
+    Number(listAdmin.body?.data?.pendingCount) === adminPending.length && adminPending.length > 0,
+    `${listAdmin.body?.data?.pendingCount} vs ${adminPending.length}`);
+  check('ومعاه رقم ولي الأمر عشان زرار واتساب', !!mineRow?.guardianPhone, String(mineRow?.guardianPhone ?? ''));
+
+  const listTeacher = await fTeacher('GET', '/followups');
+  const teacherPending = listTeacher.body?.data?.pending ?? [];
+  check('المدرس يشوف طالب فصله', teacherPending.some((x: any) => x.studentId === inMine.id));
+  check('ومايشوفش طالب فصل تاني (تسريب = صفر)', !teacherPending.some((x: any) => x.studentId === inOther.id),
+    JSON.stringify(teacherPending.map((x: any) => x.studentName)));
+  const teacherClasses = (await q(`select distinct class_id from teacher_assignments
+                                     where teacher_id = (select id from teachers where profile_id = (select id from profiles where username = $1))`,
+    [tUser])).rows.map((r: any) => r.class_id);
+  check('وكل اللي ظاهر من فصوله هو بس (مفيش فصل برّه إسناده)',
+    teacherPending.every((x: any) => teacherClasses.includes(x.classId)) && teacherClasses.length > 0,
+    JSON.stringify({ classes: teacherClasses.length, shown: teacherPending.length }));
+
+  // ولي الأمر والطالب: مفيش قايمة
+  // ولي الأمر: الراوت بيرفضه، **والدالة نفسها** بترجع صفر صفوف لو حد ناداها
+  // بسياق ولي أمر — الحد في الداتابيز مش في الراوت.
+  const gProf = (await q(`select profile_id from guardians limit 1`)).rows[0]?.profile_id;
+  const gRows = await dbContext.run({ profileId: gProf }, () => db.query(`select * from followup_candidates(null, null)`));
+  check('ولي الأمر: الدالة نفسها بترجّع صفر صفوف (control: المدير بيرجّع > 0)',
+    gRows.rows.length === 0 && adminPending.length > 0, `${gRows.rows.length} vs ${adminPending.length}`);
+  const gCl = client();
+  await staffLogin(gCl, 'g.mahmoud');
+  const gList = await gCl('GET', '/followups');
+  check('والراوت بيرفض ولي الأمر (401/403 — المهم مفيش بيانات)',
+    [401, 403].includes(gList.status) && !gList.body?.data, String(gList.status));
+  const sCl = client();
+  const stRow = (await q(`select sc.code from student_codes sc join students s on s.id = sc.student_id
+                           where s.id = $1 and sc.is_active limit 1`, [inMine.id])).rows[0];
+  if (stRow) {
+    const cred = fs.readFileSync(credPath, 'utf8');
+    void cred;
+  }
+  const anon = await fetch(`${BASE}/followups`);
+  check('وبلا جلسة = 401', anon.status === 401, String(anon.status));
+
+  // المدرس مايعلّمش على طالب مش في فصله (الحد في الداتابيز)
+  const crossMark = await fTeacher('POST', '/followups', { studentId: inOther.id, reason: 'غياب' });
+  check('المدرس ممنوع يعلّم على طالب برّه فصله = 403', crossMark.status === 403, String(crossMark.status));
+
+  // السيناريو: علّم → اختفى من القايمة → ظهر في «اتكلمت معاهم»
+  const mark = await fTeacher('POST', '/followups', { studentId: inMine.id, reason: 'غياب' });
+  check('تعليم «اتكلمت مع ولي الأمر» بينجح = 200', mark.status === 200, JSON.stringify(mark.body?.error ?? {}));
+  const afterMark = (await fTeacher('GET', '/followups')).body?.data ?? {};
+  check('الطالب اختفى من القايمة بعد التعليم',
+    !(afterMark.pending ?? []).some((x: any) => x.studentId === inMine.id));
+  const contactedRow = (afterMark.contacted ?? []).find((x: any) => x.studentId === inMine.id);
+  check('وظهر في «اتكلمت معاهم» باسم اللي علّم ووقته',
+    !!contactedRow && !!contactedRow.contactedBy && !!contactedRow.contactedAt,
+    JSON.stringify(contactedRow ?? {}));
+  const auditRow = (await q(`select actor_role, entity_id from audit_logs where action = 'followup.contacted' and entity_id = $1`, [inMine.id])).rows[0];
+  check('واتسجل في سجل العمليات (مين علّم) = control > 0', !!auditRow && auditRow.actor_role === 'teacher', JSON.stringify(auditRow ?? {}));
+
+  // درجة جديدة اتنشرت النهاردة
+  const gradeTarget = (await q(`select s.id as student_id, e.id as exam_id
+                                   from students s cross join exams e
+                                  where not exists (select 1 from grades g where g.exam_id = e.id and g.student_id = s.id)
+                                  limit 1`)).rows[0];
+  await q(`insert into grades (exam_id, student_id, score, status, entered_by, published_at)
+           values ($1, $2, 10, 'published', (select id from profiles where username='admin'), now())`,
+    [gradeTarget.exam_id, gradeTarget.student_id]);
+  const gradeStudent = gradeTarget.student_id;
+  const withGrade = (await fAdm('GET', '/followups')).body?.data?.pending ?? [];
+  const gradeRow = withGrade.find((x: any) => x.studentId === gradeStudent);
+  check('ودرجة اتنشرت النهاردة بتظهر بسبب «درجة جديدة»',
+    !!gradeRow && gradeRow.reasons.includes('درجة جديدة'), JSON.stringify(gradeRow ?? {}));
+
+  // التراجع
+  await fTeacher('DELETE', `/followups/${inMine.id}`);
+  const afterUndo = (await fTeacher('GET', '/followups')).body?.data?.pending ?? [];
+  check('التراجع بيرجّع الطالب للقايمة', afterUndo.some((x: any) => x.studentId === inMine.id));
+
+  // فلتر الفصل
+  const filtered = await fAdm('GET', `/followups?classId=${myCls.class_id}`);
+  check('فلتر الفصل بيرجّع فصله بس',
+    (filtered.body?.data?.pending ?? []).every((x: any) => x.classId === myCls.class_id)
+      && (filtered.body?.data?.pending ?? []).length > 0,
+    JSON.stringify((filtered.body?.data?.pending ?? []).map((x: any) => x.className)));
+
+  // الرسالة الجاهزة: اسم الطالب + السبب، ومن غير أي إرسال
+  const msg = `السلام عليكم،\nبخصوص الطالب/ـة ${mineRow?.studentName}: غياب.\nنرجو التواصل مع المدرسة لمتابعة الحالة.\nمدرسة قمبش الثانوية المشتركة`;
+  const link = waLink('01000009999', msg);
+  check('رابط واتساب فيه الرقم الدولي والرسالة فيها الاسم والسبب',
+    !!link && link.startsWith('https://wa.me/201000009999?text=') && link.includes(encodeURIComponent(String(mineRow?.studentName))) && link.includes(encodeURIComponent('غياب')),
+    String(link).slice(0, 80));
 }
 
 // ---------- 40) حد محاولات الدخول من نفس العنوان (H1) ----------

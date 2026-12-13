@@ -19,6 +19,7 @@ import { exportRoutes } from './routes/export.js';
 import { messageRoutes } from './routes/messages.js';
 import { recoveryRoutes } from './routes/recovery.js';
 import { absenceRoutes } from './routes/absence.js';
+import { followupRoutes } from './routes/followups.js';
 
 export async function createApp(db: Db) {
   const app = express();
@@ -85,6 +86,7 @@ export async function createApp(db: Db) {
   app.use('/api/messages', messageRoutes(db));
   app.use('/api/recovery', recoveryRoutes(db));
   app.use('/api', absenceRoutes(db));
+  app.use('/api', followupRoutes(db));
   app.use('/api', commonRoutes(db));
   app.use('/api', (req, res) => {
     res.status(404).json({ ok: false, error: { code: 'not_found', message: `المسار غير موجود: ${req.method} ${req.path}` } });
