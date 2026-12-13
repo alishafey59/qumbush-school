@@ -18,7 +18,7 @@ export default function FeeReceipt() {
   return (
     <div className="mx-auto max-w-md bg-white p-8 text-ink print:p-0">
       <div className="border-b border-slate-300 pb-2 text-center">
-        <div className="text-lg font-extrabold">مدرسة قمبش الثانوية المشتركة</div>
+        <div className="text-lg font-extrabold">المدرسة النموذجية للغات</div>
         <div className="text-xs font-bold text-ink/60">إيصال استلام نقدية</div>
       </div>
       <table className="mt-4 w-full text-sm">
