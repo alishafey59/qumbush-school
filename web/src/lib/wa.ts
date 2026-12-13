@@ -16,7 +16,7 @@ export function waPhone(phone: string | null | undefined): string | null {
 export function absenceMessage(name: string, subject: string, isoDate: string): string {
   const [y, m, d] = isoDate.split('-');
   const pretty = `${d}/${m}/${y}`;
-  return `السلام عليكم،\nنحيط سيادتكم علمًا بأن الطالب/ـة ${name} لم يحضر حصة ${subject} بتاريخ ${pretty}.\nمدرسة قمبش الثانوية المشتركة`;
+  return `السلام عليكم،\nنحيط سيادتكم علمًا بأن الطالب/ـة ${name} لم يحضر حصة ${subject} بتاريخ ${pretty}.\nالمدرسة النموذجية للغات`;
 }
 
 /** رابط واتساب جاهز، أو null إذا لم يكن هناك رقم صالح. */

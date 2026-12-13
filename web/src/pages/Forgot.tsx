@@ -27,7 +27,7 @@ export default function Forgot() {
         <div className="mb-6 flex items-center gap-3">
           <Crest size={44} />
           <div className="leading-tight">
-            <div className="text-sm font-extrabold">مدرسة قمبش الثانوية المشتركة</div>
+            <div className="text-sm font-extrabold">المدرسة النموذجية للغات</div>
             <div className="text-[11px] text-ink/45">استعادة الدخول</div>
           </div>
         </div>

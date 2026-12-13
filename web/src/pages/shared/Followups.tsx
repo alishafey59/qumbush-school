@@ -20,7 +20,7 @@ interface Resp {
 }
 
 const followupMessage = (name: string, reasons: string[]) =>
-  `السلام عليكم،\nبخصوص الطالب/ـة ${name}: ${reasons.join(' و')}.\nنرجو التواصل مع المدرسة لمتابعة الحالة.\nمدرسة قمبش الثانوية المشتركة`;
+  `السلام عليكم،\nبخصوص الطالب/ـة ${name}: ${reasons.join(' و')}.\nنرجو التواصل مع المدرسة لمتابعة الحالة.\nالمدرسة النموذجية للغات`;
 
 export default function Followups({ role }: { role: 'admin' | 'teacher' }) {
   const [classId, setClassId] = useState('');

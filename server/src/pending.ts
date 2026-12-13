@@ -80,7 +80,7 @@ export async function queueAbsenceNotice(db: Db, studentId: string, threshold: n
     `السلام عليكم،\nنحيط سيادتكم بأن الطالب/ـة ${row.full_name}` +
     `${row.class_name ? ` (فصل ${row.class_name})` : ''} تجاوز حد الغياب: ` +
     `${absentDates.length} أيام.\nتواريخ الغياب: ${absentDates.map(prettyDate).join('، ')}.\n` +
-    'نرجو التواصل مع إدارة المدرسة.\nمدرسة قمبش الثانوية المشتركة';
+    'نرجو التواصل مع إدارة المدرسة.\nالمدرسة النموذجية للغات';
 
   const ins = await db.query(
     `select enqueue_guardian_message($1,$2,$3,'absence',$4,$5,null) as id`,
@@ -110,7 +110,7 @@ export async function queueTermResults(db: Db, classId: string, termId?: string 
     const body =
       `السلام عليكم،\nنتيجة ${row.full_name} — ${data.term.name}:\n${lines.join('\n')}\n` +
       `المجموع: ${st.total_obtained} من ${st.total_possible} — التقدير: ${st.grade}\n` +
-      'مدرسة قمبش الثانوية المشتركة';
+      'المدرسة النموذجية للغات';
     const ins = await db.query(
       `select enqueue_guardian_message($1,$2,$3,'term_result',$4,$5,$6) as id`,
       [st.student_id, row?.guardian_profile_id ?? null, phone, body, `result:${st.student_id}:${data.term.id}`, data.term.id]

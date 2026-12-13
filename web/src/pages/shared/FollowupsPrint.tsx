@@ -19,7 +19,7 @@ export default function FollowupsPrint() {
     <div className="mx-auto max-w-3xl bg-white p-6 text-ink print:p-0">
       <div className="mb-4 border-b border-slate-300 pb-2">
         <div className="text-lg font-extrabold">قايمة متابعة أولياء الأمور</div>
-        <div className="text-xs font-bold text-ink/60">مدرسة قمبش الثانوية المشتركة · {data?.pendingCount ?? 0} طالب محتاج متابعة</div>
+        <div className="text-xs font-bold text-ink/60">المدرسة النموذجية للغات · {data?.pendingCount ?? 0} طالب محتاج متابعة</div>
       </div>
       {pending.length === 0 ? <div className="text-sm font-bold">مفيش طلاب محتاجين متابعة.</div> : (
         <table className="w-full text-right text-xs">

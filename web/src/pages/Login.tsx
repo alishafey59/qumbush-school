@@ -33,7 +33,7 @@ export default function Login() {
         <div className="flex items-center gap-3">
           <Crest size={44} />
           <div className="leading-tight">
-            <div className="text-sm font-extrabold">مدرسة قمبش الثانوية المشتركة</div>
+            <div className="text-sm font-extrabold">المدرسة النموذجية للغات</div>
             <div className="text-[11px] text-brand-100/60">نظام إدارة المدرسة</div>
           </div>
         </div>
@@ -51,7 +51,7 @@ export default function Login() {
           <div className="mb-6 flex items-center gap-3 lg:hidden">
             <Crest size={40} />
             <div className="leading-tight">
-              <div className="text-sm font-extrabold">مدرسة قمبش الثانوية المشتركة</div>
+              <div className="text-sm font-extrabold">المدرسة النموذجية للغات</div>
               <div className="text-[11px] text-ink/45">نظام إدارة المدرسة</div>
             </div>
           </div>

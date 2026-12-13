@@ -9,7 +9,7 @@ export default function Landing() {
         <div className="flex items-center gap-3">
           <Crest size={44} />
           <div className="leading-tight">
-            <div className="text-sm font-extrabold sm:text-base">مدرسة قمبش الثانوية المشتركة</div>
+            <div className="text-sm font-extrabold sm:text-base">المدرسة النموذجية للغات</div>
             <div className="text-[11px] text-ink/45">نظام إدارة المدرسة</div>
           </div>
         </div>

@@ -7,7 +7,7 @@ const num = (v: string | undefined, d: number) => (v == null || v === '' || Numb
 export const config = {
   env: process.env.NODE_ENV ?? 'development',
   port: num(process.env.PORT, 4000),
-  schoolName: process.env.SCHOOL_NAME ?? 'مدرسة قمبش الثانوية المشتركة',
+  schoolName: process.env.SCHOOL_NAME ?? 'المدرسة النموذجية للغات',
   dbMode: (process.env.DB_MODE ?? 'pglite') as 'pglite' | 'postgres',
   pgliteDir: process.env.PGLITE_DIR ?? './data/pgdata',
   databaseUrl: process.env.DATABASE_URL ?? '',

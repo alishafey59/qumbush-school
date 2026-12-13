@@ -94,7 +94,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
       <div className="flex items-center gap-3 px-5 py-5 border-b border-white/10">
         <Crest size={40} />
         <div className="leading-tight">
-          <div className="text-sm font-extrabold">مدرسة قمبش</div>
+          <div className="text-sm font-extrabold">المدرسة النموذجية</div>
           <div className="text-[11px] text-brand-100/60">الثانوية المشتركة</div>
         </div>
       </div>
@@ -195,7 +195,7 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
 export function SchoolFooter() {
   return (
     <footer className="border-t border-line/70 py-6 text-center text-[11px] text-ink/40">
-      مدرسة قمبش الثانوية المشتركة — نظام إدارة المدرسة
+      المدرسة النموذجية للغات — نظام إدارة المدرسة
     </footer>
   );
 }

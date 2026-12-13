@@ -43,7 +43,7 @@ export function ResultSheet({ student, term, klass, rank, rankAvailable, classSi
   return (
     <div className="result-sheet">
       <div className="border-b border-line pb-3 text-center">
-        <div className="text-lg font-extrabold">{school?.name || 'مدرسة قمبش الثانوية المشتركة'}</div>
+        <div className="text-lg font-extrabold">{school?.name || 'المدرسة النموذجية للغات'}</div>
         {(school?.address || school?.phone) && (
           <div className="mt-1 text-[11px] text-ink/60">
             {school?.address}

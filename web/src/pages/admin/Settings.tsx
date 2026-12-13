@@ -137,7 +137,7 @@ export default function AdminSettings() {
           <Field label="اسم المدرسة"><input className="input" value={form.school_name ?? ''} onChange={(e) => setForm({ ...form, school_name: e.target.value })} /></Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="عنوان المدرسة" hint="يُطبع في ترويسة بيان الدرجات — اختياري">
-              <input className="input" value={form.school_address ?? ''} onChange={(e) => setForm({ ...form, school_address: e.target.value })} placeholder="مثال: قمبش — مركز ملوي، المنيا" />
+              <input className="input" value={form.school_address ?? ''} onChange={(e) => setForm({ ...form, school_address: e.target.value })} placeholder="مثال: المدينة — الحي، المحافظة" />
             </Field>
             <Field label="تليفون المدرسة" hint="يُطبع في الترويسة — اختياري">
               <input className="input" dir="ltr" value={form.school_phone ?? ''} onChange={(e) => setForm({ ...form, school_phone: e.target.value })} placeholder="086 000 0000" />
