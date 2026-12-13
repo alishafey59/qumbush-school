@@ -216,6 +216,33 @@
   details[open] summary::after{content:"–"}
   details .a{padding:0 18px 18px; color:var(--muted); font-size:15.5px}
 
+
+  .feat--text{grid-column:1/-1; display:flex; gap:16px; align-items:flex-start; padding:24px}
+  .feat--text .ico{
+    width:46px; height:46px; border-radius:12px; background:var(--g100); color:var(--g700);
+    display:grid; place-items:center; flex:0 0 auto;
+  }
+  .feat--text .body{padding:0}
+  .try{
+    background:#fff; border:1px solid var(--line); border-radius:22px; padding:34px 24px;
+    text-align:center; box-shadow:var(--shadow-sm);
+  }
+  .try h2{margin-top:6px}
+  .try p{color:var(--muted); margin-top:10px}
+  .try .btn{margin-top:22px}
+  .creds{
+    display:flex; width:fit-content; max-width:100%; margin:16px auto 0;
+    flex-wrap:wrap; align-items:center; justify-content:center; gap:6px;
+    padding:10px 18px; border-radius:12px;
+    background:#F5F3EA; border:1px dashed #D9D4C2; font-size:14.5px; color:#3B4C45;
+  }
+  .creds bdi{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-weight:700; color:var(--g800); font-size:14.5px; letter-spacing:.2px;
+  }
+  .creds .pair{display:inline-flex; align-items:baseline; gap:6px; white-space:nowrap}
+  .creds .dash{margin-inline:6px; color:#A8B3AC}
+
   .cta-band{
     background:linear-gradient(180deg,#FFFFFF 0%, #F3F0E4 100%);
     border:1px solid var(--line); border-radius:22px; padding:36px 24px; text-align:center;
@@ -303,7 +330,7 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.5 15.2L2 22l4.9-1.4A10 10 0 1 0 12 2Zm5.3 14c-.2.6-1.2 1.2-1.7 1.2-.5.1-1 .1-1.6-.1a11 11 0 0 1-5.6-4.9c-.4-.7-.9-1.6-.9-2.4 0-.8.4-1.3.7-1.6.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.4l.8 1.9c.1.2 0 .4-.1.6l-.5.6c-.2.2-.3.3-.1.6.5.9 1.1 1.5 2 2 .3.1.5.2.7 0l.7-.8c.2-.2.4-.2.6-.1l1.8.9c.3.1.4.2.4.4 0 .2 0 .8-.1 1.1Z"/></svg>
             <span data-k="hero.cta1">اطلب تجربة</span>
           </a>
-          <a class="btn btn-ghost btn-lg" href="#shots" data-k="hero.cta2">شوف النظام</a>
+          <a class="btn btn-ghost btn-lg" href="https://qumbush-demo.onrender.com" target="_blank" rel="noopener" data-k="hero.cta2">شوف النظام</a>
         </div>
         <p class="cta-alt" data-k="cta.alt">أو رد على الإيميل اللي وصلك</p>
 
@@ -354,8 +381,8 @@
     <div class="wrap">
       <div class="sec-head">
         <span class="sec-eyebrow" data-k="feat.eyebrow">المزايا</span>
-        <h2 data-k="feat.title">أهم ٦ مزايا في النظام</h2>
-        <p data-k="feat.sub">كل واحدة منها بصورة من النظام نفسه.</p>
+        <h2 data-k="feat.title">أهم ٧ مزايا في النظام</h2>
+        <p data-k="feat.sub">ستة منها بصور من الديمو، والسابعة نص.</p>
       </div>
 
       <div class="feats">
@@ -410,6 +437,15 @@
             <span class="num" data-k="feat.6.n">٠٦</span>
             <h3 data-k="feat.6.t">متابعة أولياء الأمور</h3>
             <p data-k="feat.6.d">درجات وغياب كل طالب في مكان واحد، والإدارة تتابع رسائل أولياء الأمور.</p>
+          </div>
+        </article>
+
+        <article class="feat feat--text">
+          <div class="ico" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="13" rx="3"/><path d="M2 10h20"/><circle cx="17" cy="14.5" r="1.3" fill="currentColor" stroke="none"/></svg></div>
+          <div class="body">
+            <span class="num" data-k="feat.7.n">٠٧</span>
+            <h3 data-k="feat.7.t">المصروفات والمدفوعات</h3>
+            <p data-k="feat.7.d">بنود مصروفات على المدرسة أو على فصل معين، تسجيل دفعات كاش وفودافون كاش وإنستاباي، متأخرات كل طالب، وإيصال مطبوع برقم تلقائي.</p>
           </div>
         </article>
       </div>
@@ -470,6 +506,22 @@
           <p data-k="steps.3.d">تشوفوا النظام شغال على مدرستكم قبل أي التزام.</p>
         </li>
       </ol>
+    </div>
+  </section>
+
+  <section id="try">
+    <div class="wrap">
+      <div class="try">
+        <span class="sec-eyebrow" data-k="try.eyebrow">الديمو</span>
+        <h2 data-k="try.title">جرب النظام بنفسك</h2>
+        <p data-k="try.sub">افتح الديمو وشوفه بعينك. بيانات تجريبية، مش بيانات مدرسة حقيقية.</p>
+        <a class="btn btn-wa btn-lg" href="https://qumbush-demo.onrender.com" target="_blank" rel="noopener" data-k="try.cta">افتح الديمو</a>
+        <p class="creds">
+          <span class="pair"><span data-k="try.user">اسم المستخدم:</span><bdi dir="ltr">demo</bdi></span>
+          <span class="dash">—</span>
+          <span class="pair"><span data-k="try.pass">كلمة السر:</span><bdi dir="ltr">Demo2026!</bdi></span>
+        </p>
+      </div>
     </div>
   </section>
 
@@ -555,8 +607,15 @@
     "who.3.t":"Parents",
     "who.3.d":"Their child's grades, absences and school messages in one place.",
     "feat.eyebrow":"Features",
-    "feat.title":"Six things it does",
-    "feat.sub":"Each one shown with a screenshot from the system itself.",
+    "feat.title":"Seven things it does",
+    "feat.sub":"Six of them shown with demo screenshots, the seventh in words.",
+    "feat.7.n":"07","feat.7.t":"Fees & payments",
+    "feat.7.d":"Fee items for the whole school or a single class, cash, Vodafone Cash and InstaPay payments, each student's arrears, and a printed receipt with an automatic number.",
+    "try.eyebrow":"Demo",
+    "try.title":"Try it yourself",
+    "try.sub":"Open the demo and see it for yourself. Sample data, not a real school's data.",
+    "try.cta":"Open the demo",
+    "try.user":"Username:","try.pass":"Password:",
     "feat.1.n":"01","feat.1.t":"Grades & approval",
     "feat.1.d":"The teacher enters grades and the administration reviews and approves them before results appear.",
     "feat.2.n":"02","feat.2.t":"Attendance",
