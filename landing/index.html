@@ -285,9 +285,25 @@
   @media (prefers-reduced-motion:reduce){
     *{transition:none!important; animation:none!important; scroll-behavior:auto!important}
   }
+
+  .demo-warn{
+    background:var(--gold-soft); color:#7A1E1E; border-bottom:2px solid var(--gold-line);
+    font-weight:800; font-size:14px; line-height:1.6; text-align:center; padding:11px 18px;
+  }
+  .demo-warn .ic{font-weight:900; margin-inline-end:6px}
+  .try-warn{
+    margin:12px auto 0; max-width:760px; background:#FFF6E5; border:1px solid #E4D2A6; color:#7A1E1E;
+    border-radius:12px; padding:10px 14px; font-weight:800; font-size:13px; line-height:1.7;
+  }
+  .feat-note{
+    margin-top:8px; color:#7A1E1E; font-weight:800; font-size:12.5px; line-height:1.6;
+  }
+  @media print{.demo-warn{display:none}}
 </style>
 </head>
 <body>
+
+<div class="demo-warn" role="alert" data-k="warn.banner"><span class="ic" aria-hidden="true">⚠</span>العرض الحالي تجريبي ببيانات وهمية فقط. من فضلك ما تبعتش بيانات طلاب أو ملفات إكسل للعرض.</div>
 
 <header>
   <div class="wrap bar">
@@ -428,6 +444,7 @@
             <span class="num" data-k="feat.5.n">٠٥</span>
             <h3 data-k="feat.5.t">استيراد الطلاب من إكسل</h3>
             <p data-k="feat.5.d">ارفع قايمة الطلاب من ملف أو الصقها، والنظام يوزعها على الفصول.</p>
+            <p class="feat-note" data-k="feat.5.note">في نسخة العرض التجريبية مفيش استيراد لبيانات حقيقية — ما تبعتش ملفات إكسل.</p>
           </div>
         </article>
 
@@ -521,6 +538,7 @@
           <span class="dash">—</span>
           <span class="pair"><span data-k="try.pass">كلمة السر:</span><bdi dir="ltr">Demo2026!</bdi></span>
         </p>
+        <p class="try-warn" data-k="try.warn">⚠ العرض تجريبي ببيانات وهمية فقط — من فضلك ما تبعتش بيانات طلاب أو ملفات إكسل للعرض.</p>
       </div>
     </div>
   </section>
@@ -542,7 +560,7 @@
         </details>
         <details>
           <summary data-k="faq.3.q">نقدر نستورد بيانات الطلاب اللي عندنا؟</summary>
-          <div class="a" data-k="faq.3.a">أيوه، فيه استيراد للطلاب من ملف إكسل أو لصق القايمة، والنظام يوزعهم على الفصول.</div>
+          <div class="a" data-k="faq.3.a">أيوه، فيه استيراد للطلاب من ملف إكسل أو لصق القايمة، والنظام يوزعهم على الفصول. في نسخة العرض التجريبية مفيش استيراد لبيانات حقيقية، فما تبعتش ملفات إكسل للعرض.</div>
         </details>
       </div>
     </div>
@@ -625,7 +643,7 @@
     "feat.4.n":"04","feat.4.t":"Printed report card",
     "feat.4.d":"A print-ready report card for every student, clear and well laid out.",
     "feat.5.n":"05","feat.5.t":"Import from Excel",
-    "feat.5.d":"Upload a student list from a file or paste it in, and the system splits it across classes.",
+    "feat.5.d":"Upload or paste the student list and the system splits it across classes.",
     "feat.6.n":"06","feat.6.t":"Parent follow-up",
     "feat.6.d":"Every student's grades and absences in one place, and the administration follows parent messages.",
     "indep.title":"An independent system for your school",
@@ -651,12 +669,15 @@
     "faq.2.q":"Does it work on a phone?",
     "faq.2.a":"Yes. The interface is Arabic right-to-left and adapts to phones, tablets and desktop.",
     "faq.3.q":"Can we import our existing student data?",
-    "faq.3.a":"Yes. Students can be imported from an Excel file or pasted as a list, and the system splits them across classes.",
+    "faq.3.a":"Yes. Students can be imported from an Excel file or pasted as a list, and the system splits them across classes. The demo does not import real data, so please do not send Excel files to it.",
     "cta.title":"Ready to see it in your school?",
     "cta.sub":"Email us and we will arrange a trial.",
     "cta.alt":"Or reply to the email you received.",
     "footer.line":"Demo page, sample data",
     "footer.note":"Screenshots are from a demo version; names and numbers are illustrative.",
+    "warn.banner":"⚠ This is a demo with fake data only. Please do not send student data or Excel files to the demo.",
+    "try.warn":"⚠ Demo only, with fake data — please do not send student data or Excel files.",
+    "feat.5.note":"In the demo there is no real-data import — please do not send Excel files.",
     "footer.top":"Top"
   };
   var AR = {}, nodes = document.querySelectorAll("[data-k]");
