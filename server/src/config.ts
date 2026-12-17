@@ -30,6 +30,10 @@ export const config = {
   cookieSecure: bool(process.env.COOKIE_SECURE, process.env.NODE_ENV === 'production'),
   storageDir: path.resolve(process.env.STORAGE_DIR ?? './data/uploads'),
   maxUploadBytes: num(process.env.MAX_UPLOAD_BYTES, 5 * 1024 * 1024),
+  // نسخة العرض التجريبية: استيراد الطلاب مقفول عشان مفيش بيانات مدرسة حقيقية تدخلها.
+  importsDisabled: bool(process.env.IMPORTS_DISABLED, false),
+  importsDisabledMessage: process.env.IMPORTS_DISABLED_MESSAGE
+    ?? 'الاستيراد متوقف في نسخة العرض التجريبية. لو محتاج تجرب على بيانات مدرستك، ابعتلنا وهنعملك نسخة خاصة.',
   migrationsDir: path.resolve('db/migrations'),
   webDist: path.resolve('web/dist')
 };

@@ -8,7 +8,7 @@ import yauzl from 'yauzl';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db.js';
-import { badRequest, isUuid, notFound, ok, wrap } from '../http.js';
+import { badRequest, forbidden, isUuid, notFound, ok, wrap } from '../http.js';
 import { requireRole, type SessionUser } from '../auth.js';
 import { hashSecret, randomCode, randomPin } from '../password.js';
 import { logAudit } from '../audit.js';
@@ -401,6 +401,7 @@ export function adminRoutes(db: Db): Router {
 
   r.post('/students/import', wrap(async (req, res) => {
     const user = requireRole(req, 'admin');
+    if (config.importsDisabled) throw forbidden(config.importsDisabledMessage, 'imports_disabled');
     const body = z.object({
       classId: z.string().uuid(),
       csv: z.string().min(1).max(20000)

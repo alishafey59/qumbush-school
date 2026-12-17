@@ -3,13 +3,14 @@ import type { Db } from '../db.js';
 import { ok, unauthorized, wrap } from '../http.js';
 import { requireAuth } from '../auth.js';
 import { getSettings } from '../settings.js';
+import { config } from '../config.js';
 
 export function commonRoutes(db: Db): Router {
   const r = Router();
 
   r.get('/health', wrap(async (_req, res) => {
     const v = await db.query('select version() as v');
-    ok(res, { status: 'ok', db: String(v.rows[0].v).split(' ').slice(0, 2).join(' '), time: new Date().toISOString() });
+    ok(res, { status: 'ok', db: String(v.rows[0].v).split(' ').slice(0, 2).join(' '), time: new Date().toISOString(), importsDisabled: config.importsDisabled });
   }));
 
   r.get('/announcements', wrap(async (req, res) => {

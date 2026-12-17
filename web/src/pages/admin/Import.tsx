@@ -15,6 +15,7 @@ interface Result {
 
 export default function AdminImport() {
   const lists = useFetch<ClassesResp>('/admin/classes');
+  const appInfo = useFetch<{ importsDisabled?: boolean }>('/health');
   const [classId, setClassId] = useState('');
   const [csv, setCsv] = useState('');
   const [busy, setBusy] = useState(false);
@@ -28,6 +29,10 @@ export default function AdminImport() {
   const submit = async () => {
     if (!classId) { setToast({ message: 'اختر الفصل أولًا', tone: 'err' }); return; }
     if (!csv.trim()) { setToast({ message: 'الصق أسماء الطلاب', tone: 'err' }); return; }
+    if (appInfo.data?.importsDisabled) {
+      setToast({ message: 'الاستيراد متوقف في نسخة العرض التجريبية. لو محتاج تجرب على بيانات مدرستك، ابعتلنا وهنعملك نسخة خاصة.', tone: 'err' });
+      return;
+    }
     setBusy(true);
     try {
       const res = await api.post<Result>('/admin/students/import', { classId, csv });
@@ -48,6 +53,14 @@ export default function AdminImport() {
     <Layout title="استيراد الطلاب" subtitle="الصق الأسماء من إكسل، والنظام يولّد كودًا ورقمًا سريًا لكل طالب">
       {toast && <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} />}
       <div className="space-y-4 print:hidden">
+        {appInfo.data?.importsDisabled && (
+          <Card className="card-pad border-amber-300 bg-amber-50">
+            <div className="text-sm font-extrabold text-amber-900">الاستيراد متوقف في نسخة العرض التجريبية</div>
+            <p className="mt-1 text-[12.5px] font-bold leading-relaxed text-amber-900">
+              لو محتاج تجرب على بيانات مدرستك، ابعتلنا وهنعملك نسخة خاصة.
+            </p>
+          </Card>
+        )}
         <Card className="card-pad">
           <SectionTitle title="قائمة الطلاب" hint="سطر لكل طالب: الاسم، وبعده فاصلة ورقم ولي الأمر (اختياري)." />
           <div className="grid gap-3 sm:grid-cols-2">
@@ -75,7 +88,7 @@ export default function AdminImport() {
             <p className="text-[11px] text-ink/45">
               {!classId ? <span className="font-bold text-amber-700">اختار الفصل الأول.</span> : 'الأسماء المكررة في نفس الفصل تُتخطّى وتظهر في التقرير.'}
             </p>
-            <button className="btn-primary" onClick={submit} disabled={busy || !classId}>
+            <button className="btn-primary" onClick={submit} disabled={busy || !classId || !!appInfo.data?.importsDisabled}>
               {busy ? 'جارٍ الاستيراد…' : 'استيراد'}
             </button>
           </div>
