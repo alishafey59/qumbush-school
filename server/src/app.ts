@@ -6,7 +6,7 @@ import type { Db } from './db.js';
 import { config } from './config.js';
 import { attachUser } from './auth.js';
 import { dbContext } from './db.js';
-import { errorHandler, ok } from './http.js';
+import { errorHandler, forbidden, ok } from './http.js';
 import { authRoutes } from './routes/auth.js';
 import { adminRoutes } from './routes/admin.js';
 import { teacherRoutes } from './routes/teacher.js';
@@ -72,6 +72,18 @@ export async function createApp(db: Db) {
         error: { code: 'must_change_password', message: 'يجب تغيير كلمة المرور المبدئية قبل استخدام النظام.' }
       });
       return;
+    }
+    next();
+  });
+
+  // نسخة العرض التجريبية: أي حاجة بتقبل ملف أو بيانات من برّه مقفولة.
+  // القفل هنا في مكان واحد، فبيغطي الـAPI كله حتى لو حد نادى المسار على طول.
+  const DEMO_BLOCKED_PATHS = new Set(['/admin/students/import', '/files', '/admin/backup/inspect', '/admin/backup/restore']);
+  app.use('/api', (req, res, next) => {
+    if (!config.importsDisabled || req.method !== 'POST') return next();
+    const p = req.path;
+    if (DEMO_BLOCKED_PATHS.has(p) || /^\/teacher\/exams\/[^/]+\/grades\/import$/.test(p)) {
+      return next(forbidden(config.importsDisabledMessage, 'imports_disabled'));
     }
     next();
   });
