@@ -211,6 +211,13 @@ export async function getDb(): Promise<Db> {
       ssl: config.databaseSsl ? { rejectUnauthorized: false } : undefined,
       max: 10
     });
+    // Neon بيقفل الاتصالات الخاملة لما الكومبيوت بتاعها ينام، و`pg` بيطلّع الحدث
+    // ده على الـpool. من غير الهاندلر ده Node بيعتبره unhandled 'error' وبيوقف
+    // العملية كلها (ده كان سبب وقوع الخدمة كل نص ساعة تقريبًا).
+    // بنسجّل وخلاص: الـpool بيشيل العميل الميت ويجيب واحد جديد في الطلب اللي بعده.
+    pool.on('error', (err: Error) => {
+      console.error('[db] idle client error (متجاهَل):', err?.message ?? String(err));
+    });
     singleton = pgAdapter(pool);
   } else {
     fs.mkdirSync(config.pgliteDir, { recursive: true });
