@@ -9,6 +9,7 @@ import { Card, SectionTitle, Spinner, ErrorBox, EmptyState, Select, Toast, Badge
 import { useFetch } from '../../lib/useFetch';
 import { api } from '../../lib/api';
 import { waLink } from '../../lib/wa';
+import { num } from '../../lib/format';
 
 interface Item {
   studentId: string; studentName: string; classId: string; className: string;
@@ -67,8 +68,8 @@ export default function Followups({ role }: { role: 'admin' | 'teacher' }) {
             <>
               <div className="mb-3 rounded-xl bg-brand-50 px-3 py-2 text-sm font-extrabold text-brand-900">
                 {count > 0
-                  ? `${count} طالب محتاجين متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${data?.days} أيام` : 'النهاردة'}`
-                  : `مفيش حد محتاج متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${data?.days} أيام` : 'النهاردة'}`}
+                  ? `${num(count)} طالب محتاجين متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${num(data?.days ?? 1)} أيام` : 'النهاردة'}`
+                  : `مفيش حد محتاج متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${num(data?.days ?? 1)} أيام` : 'النهاردة'}`}
                 {data.contactedCount > 0 && <span className="mr-2 text-xs font-bold text-emerald-700">(اتكلمت مع {data.contactedCount})</span>}
               </div>
               <div className="flex flex-wrap items-end gap-3">
