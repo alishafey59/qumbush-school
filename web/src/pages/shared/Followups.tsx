@@ -16,7 +16,7 @@ interface Item {
 }
 interface Resp {
   pending: Item[]; contacted: Item[]; pendingCount: number; contactedCount: number;
-  classes: { id: string; name: string }[]; date: string | null;
+  classes: { id: string; name: string }[]; date: string | null; days?: number;
 }
 
 const followupMessage = (name: string, reasons: string[]) =>
@@ -66,7 +66,9 @@ export default function Followups({ role }: { role: 'admin' | 'teacher' }) {
           {data && (
             <>
               <div className="mb-3 rounded-xl bg-brand-50 px-3 py-2 text-sm font-extrabold text-brand-900">
-                {count > 0 ? `${count} طالب محتاجين متابعة النهاردة` : 'مفيش حد محتاج متابعة النهاردة'}
+                {count > 0
+                  ? `${count} طالب محتاجين متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${data?.days} أيام` : 'النهاردة'}`
+                  : `مفيش حد محتاج متابعة ${(data?.days ?? 1) > 1 ? `في آخر ${data?.days} أيام` : 'النهاردة'}`}
                 {data.contactedCount > 0 && <span className="mr-2 text-xs font-bold text-emerald-700">(اتكلمت مع {data.contactedCount})</span>}
               </div>
               <div className="flex flex-wrap items-end gap-3">
@@ -91,7 +93,7 @@ export default function Followups({ role }: { role: 'admin' | 'teacher' }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-extrabold text-ink">{it.studentName}</div>
-                  <div className="text-xs font-bold text-ink/60">{it.className}</div>
+                  <div className="text-xs font-bold text-ink/60">فصل {it.className}</div>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {it.reasons.map((rs) => <Badge key={rs} tone="bg-amber-50 text-amber-800">{rs}</Badge>)}
                   </div>
@@ -118,7 +120,7 @@ export default function Followups({ role }: { role: 'admin' | 'teacher' }) {
                   <div>
                     <div className="text-sm font-bold text-ink">{it.studentName}</div>
                     <div className="text-[11px] font-bold text-ink/50">
-                      {it.className} · {it.reasons.join(' و')} · سجّلها {it.contactedBy}
+                      فصل {it.className} · {it.reasons.join(' و')} · سجّلها {it.contactedBy}
                       {it.contactedAt && <span dir="ltr"> · {new Date(it.contactedAt).toLocaleTimeString('ar-EG')}</span>}
                     </div>
                   </div>

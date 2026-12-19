@@ -13,6 +13,7 @@ import { z } from 'zod';
 import type { Db } from '../db.js';
 import { badRequest, forbidden, ok, wrap } from '../http.js';
 import { requireRole } from '../auth.js';
+import { config } from '../config.js';
 import { logAudit } from '../audit.js';
 import { clientIp } from '../client-ip.js';
 
@@ -29,11 +30,22 @@ export function followupRoutes(db: Db) {
     if (cls && !UUID.safeParse(cls).success) throw badRequest('الفصل غير صالح');
     if (day && !DATE.safeParse(day).success) throw badRequest('التاريخ غير صالح');
 
-    const rows = await db.query(
-      `select student_id, student_name, class_id, class_name, guardian_phone, reasons, contacted_at, contacted_by
-         from followup_candidates($1::uuid, $2::date)`,
-      [cls, day]
-    );
+    // نسخة العرض بتعرض آخر ٧ أيام عشان القايمة تفضل مليانة بالبيانات التجريبية،
+    // والمدرسة الحقيقية بتفضل على «النهاردة» بالظبط.
+    const daysRaw = req.query.days ? Number(req.query.days) : (config.importsDisabled ? 7 : 1);
+    const days = Number.isFinite(daysRaw) ? Math.min(Math.max(Math.trunc(daysRaw), 1), 31) : 1;
+
+    const rows = days > 1
+      ? await db.query(
+          `select student_id, student_name, class_id, class_name, guardian_phone, reasons, contacted_at, contacted_by
+             from followup_candidates_range($1::uuid, $2::int)`,
+          [cls, days]
+        )
+      : await db.query(
+          `select student_id, student_name, class_id, class_name, guardian_phone, reasons, contacted_at, contacted_by
+             from followup_candidates($1::uuid, $2::date)`,
+          [cls, day]
+        );
     const items = rows.rows.map((x: any) => ({
       studentId: x.student_id, studentName: x.student_name, classId: x.class_id, className: x.class_name,
       guardianPhone: x.guardian_phone ?? null, reasons: x.reasons ?? [],
@@ -54,6 +66,7 @@ export function followupRoutes(db: Db) {
       ok: true,
       data: {
         date: day ?? null,
+      days,
         pending, contacted,
         pendingCount: pending.length,
         contactedCount: contacted.length,
