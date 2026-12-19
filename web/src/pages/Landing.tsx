@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Crest, SchoolFooter } from '../components/Layout';
+import { DemoNotice } from '../components/DemoNotice';
 import { IconShield, IconBook, IconChart, IconUsers } from '../components/Icons';
 
 export default function Landing() {
@@ -17,6 +18,7 @@ export default function Landing() {
       </header>
 
       <main className="flex-1">
+        <div className="mx-auto w-full max-w-6xl px-4 pt-2 sm:px-6"><DemoNotice /></div>
         <section className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-14">
           <div className="grid items-center gap-10 lg:grid-cols-2">
             <div>

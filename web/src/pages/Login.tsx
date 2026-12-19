@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, homeFor } from '../lib/auth';
 import { Crest } from '../components/Layout';
+import { DemoNotice } from '../components/DemoNotice';
 import { ApiError } from '../lib/api';
 
 export default function Login() {
@@ -56,9 +57,7 @@ export default function Login() {
             </div>
           </div>
 
-          <div role="alert" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12.5px] font-bold leading-relaxed text-amber-900">
-            العرض الحالي تجريبي ببيانات وهمية فقط. من فضلك ما تبعتش بيانات طلاب أو ملفات إكسل للعرض.
-          </div>
+          <DemoNotice className="mb-4" />
 
           <h1 className="text-2xl font-extrabold">تسجيل الدخول</h1>
           <p className="mt-1 text-xs text-ink/50">اختر نوع الحساب ثم أدخل بياناتك.</p>

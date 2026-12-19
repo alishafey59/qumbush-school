@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, roleLabel, homeFor } from '../lib/auth';
 import { InstallButton } from './InstallButton';
+import { DemoNotice } from './DemoNotice';
 import { api } from '../lib/api';
 import {
   IconHome, IconUsers, IconTeacher, IconChart, IconShield, IconSettings, IconLogout, IconMenu, IconBell, IconFile, IconCalendar, IconBook, IconKey, IconAlert
@@ -170,7 +171,10 @@ export function Layout({ title, subtitle, children, actions }: { title: string; 
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 pb-24 lg:pb-10">{children}</main>
+        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 overflow-x-hidden px-4 py-5 sm:px-6 sm:py-7 pb-24 lg:pb-10">
+          <DemoNotice className="mb-4" />
+          {children}
+        </main>
 
         <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-line bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)] print:hidden">
           <div className="flex">
