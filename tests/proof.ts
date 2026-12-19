@@ -9,6 +9,7 @@
  * لا يمكن أن يظهر فيه أصلًا. هذا الفحص يحتاج PostgreSQL حقيقي (DB_MODE=postgres).
  */
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { getDb, migrate, dbContext } from '../server/src/db.js';
@@ -2649,6 +2650,16 @@ check('ولو كل الفصل ناقص: مفيش ترتيب لأي حد ومفي
   JSON.stringify(rankOf([mkRank('a', 90, false)], 'a')));
 check('ومع كل النتائج نهائية: الترتيب متاح', rankOf(three, 'a').available === true);
 check('طالب بنسبة null ما بياخدش ترتيب كاذب', rankOf([mkRank('a', null), mkRank('b', 70)], 'a').rank === null);
+
+// فحص انحدار: قفل اتصال قاعدة البيانات من برّه (زي Neon لما الكومبيوت تنام)
+// ما لازمش يوقف العملية. بيتشغّل في عملية منفصلة عشان لو وقعت ما توقّعش الفحص كله.
+const poolErr = spawnSync(process.execPath, ['--import', 'tsx', 'tests/pool-error.ts'], {
+  encoding: 'utf8', timeout: 60000, cwd: process.cwd()
+});
+const poolOut = `${poolErr.stdout ?? ''}${poolErr.stderr ?? ''}`;
+check('قفل اتصال قاعدة بيانات من برّه ما بيوقفش العملية (pool.on error)',
+  poolErr.status === 0,
+  poolOut.split('\n').filter((l) => l.includes('FAIL')).join(' | ').slice(0, 300));
 
 server.close();
 await db.close();
