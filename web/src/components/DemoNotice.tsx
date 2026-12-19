@@ -10,6 +10,16 @@ export const DEMO_NOTICE = 'بيانات العرض تجريبية. من فضل�
 
 let demoMode: boolean | null = null;
 
+/** بتقول للكود التاني (زي شاشة الدخول) إذا إحنا في نسخة العرض ولا لأ. */
+export async function isDemoMode(): Promise<boolean> {
+  if (demoMode !== null) return demoMode;
+  try {
+    const d = await api.get<{ importsDisabled?: boolean }>('/health');
+    demoMode = !!d?.importsDisabled;
+  } catch { demoMode = false; }
+  return demoMode;
+}
+
 function useDemoMode(): boolean {
   const [demo, setDemo] = useState(demoMode === true);
   useEffect(() => {

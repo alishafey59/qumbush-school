@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, homeFor } from '../lib/auth';
 import { Crest } from '../components/Layout';
-import { DemoNotice } from '../components/DemoNotice';
+import { DemoNotice, isDemoMode } from '../components/DemoNotice';
 import { ApiError } from '../lib/api';
 
 export default function Login() {
@@ -20,7 +20,10 @@ export default function Login() {
     setBusy(true);
     try {
       const user = await login(mode, identifier.trim(), secret);
-      navigate(homeFor(user.role), { replace: true });
+      // في نسخة العرض المدير بيدخل على قايمة المتابعة اليومية على طول —
+      // الزائر يشوف الوعد اللي على الصفحة قبل أي نقرة زيادة.
+      const demoAdmin = user.role === 'admin' && (await isDemoMode());
+      navigate(demoAdmin ? '/admin/followups' : homeFor(user.role), { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذّر تسجيل الدخول. تحقق من الاتصال.');
     } finally {
