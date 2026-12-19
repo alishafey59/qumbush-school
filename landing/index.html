@@ -286,24 +286,11 @@
     *{transition:none!important; animation:none!important; scroll-behavior:auto!important}
   }
 
-  .demo-warn{
-    background:var(--gold-soft); color:#7A1E1E; border-bottom:2px solid var(--gold-line);
-    font-weight:800; font-size:14px; line-height:1.6; text-align:center; padding:11px 18px;
-  }
-  .demo-warn .ic{font-weight:900; margin-inline-end:6px}
-  .try-warn{
-    margin:12px auto 0; max-width:760px; background:#FFF6E5; border:1px solid #E4D2A6; color:#7A1E1E;
-    border-radius:12px; padding:10px 14px; font-weight:800; font-size:13px; line-height:1.7;
-  }
-  .feat-note{
-    margin-top:8px; color:#7A1E1E; font-weight:800; font-size:12.5px; line-height:1.6;
-  }
-  @media print{.demo-warn{display:none}}
+  .try-warn{margin:14px auto 0; max-width:760px; color:var(--muted); font-weight:600; font-size:12.5px; line-height:1.6}
 </style>
 </head>
 <body>
 
-<div class="demo-warn" role="alert" data-k="warn.banner"><span class="ic" aria-hidden="true">⚠</span>العرض الحالي تجريبي ببيانات وهمية فقط. من فضلك ما تبعتش بيانات طلاب أو ملفات إكسل للعرض.</div>
 
 <header>
   <div class="wrap bar">
@@ -342,11 +329,13 @@
         </p>
 
         <div class="hero-cta">
-          <a class="btn btn-wa btn-lg" href="mailto:aly871800@gmail.com?subject=%D8%AA%D8%AC%D8%B1%D8%A8%D8%A9%20%D9%86%D8%B8%D8%A7%D9%85%20%D8%A5%D8%AF%D8%A7%D8%B1%D8%A9%20%D8%A7%D9%84%D9%85%D8%AF%D8%B1%D8%B3%D8%A9">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.5 15.2L2 22l4.9-1.4A10 10 0 1 0 12 2Zm5.3 14c-.2.6-1.2 1.2-1.7 1.2-.5.1-1 .1-1.6-.1a11 11 0 0 1-5.6-4.9c-.4-.7-.9-1.6-.9-2.4 0-.8.4-1.3.7-1.6.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.4l.8 1.9c.1.2 0 .4-.1.6l-.5.6c-.2.2-.3.3-.1.6.5.9 1.1 1.5 2 2 .3.1.5.2.7 0l.7-.8c.2-.2.4-.2.6-.1l1.8.9c.3.1.4.2.4.4 0 .2 0 .8-.1 1.1Z"/></svg>
+          <a class="btn btn-wa btn-lg" href="https://qumbush-demo.onrender.com" target="_blank" rel="noopener">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+            <span data-k="hero.cta2">شوف النظام شغال</span>
+          </a>
+          <a class="btn btn-ghost" href="mailto:aly871800@gmail.com?subject=%D8%AA%D8%AC%D8%B1%D8%A8%D8%A9%20%D9%86%D8%B8%D8%A7%D9%85%20%D8%A5%D8%AF%D8%A7%D8%B1%D8%A9%20%D8%A7%D9%84%D9%85%D8%AF%D8%B1%D8%B3%D8%A9">
             <span data-k="hero.cta1">اطلب تجربة</span>
           </a>
-          <a class="btn btn-ghost btn-lg" href="https://qumbush-demo.onrender.com" target="_blank" rel="noopener" data-k="hero.cta2">شوف النظام</a>
         </div>
         <p class="cta-alt" data-k="cta.alt">أو رد على الإيميل اللي وصلك</p>
 
@@ -444,7 +433,6 @@
             <span class="num" data-k="feat.5.n">٠٥</span>
             <h3 data-k="feat.5.t">استيراد الطلاب من إكسل</h3>
             <p data-k="feat.5.d">ارفع قايمة الطلاب من ملف أو الصقها، والنظام يوزعها على الفصول.</p>
-            <p class="feat-note" data-k="feat.5.note">في نسخة العرض التجريبية مفيش استيراد لبيانات حقيقية — ما تبعتش ملفات إكسل.</p>
           </div>
         </article>
 
@@ -538,7 +526,7 @@
           <span class="dash">—</span>
           <span class="pair"><span data-k="try.pass">كلمة السر:</span><bdi dir="ltr">Demo2026!</bdi></span>
         </p>
-        <p class="try-warn" data-k="try.warn">⚠ العرض تجريبي ببيانات وهمية فقط — من فضلك ما تبعتش بيانات طلاب أو ملفات إكسل للعرض.</p>
+        <p class="try-warn" data-k="try.warn">بيانات العرض تجريبية للتوضيح فقط.</p>
       </div>
     </div>
   </section>
@@ -560,7 +548,7 @@
         </details>
         <details>
           <summary data-k="faq.3.q">نقدر نستورد بيانات الطلاب اللي عندنا؟</summary>
-          <div class="a" data-k="faq.3.a">أيوه، فيه استيراد للطلاب من ملف إكسل أو لصق القايمة، والنظام يوزعهم على الفصول. في نسخة العرض التجريبية مفيش استيراد لبيانات حقيقية، فما تبعتش ملفات إكسل للعرض.</div>
+          <div class="a" data-k="faq.3.a">أيوه، فيه استيراد للطلاب من ملف إكسل أو لصق القايمة، والنظام يوزعهم على الفصول.</div>
         </details>
       </div>
     </div>
@@ -611,7 +599,7 @@
     "hero.sub":"Grades, attendance, teacher absences, printed report cards and parent follow-up, all in one place, and it works from your phone.",
     "hero.note":"The system is for your school alone. It is not connected to any education directorate or authority.",
     "hero.cta1":"Request a demo",
-    "hero.cta2":"See the system",
+    "hero.cta2":"See it running",
     "hero.chip1":"Arabic RTL interface",
     "hero.chip2":"Works on mobile",
     "hero.chip3":"Print & export",
@@ -669,15 +657,13 @@
     "faq.2.q":"Does it work on a phone?",
     "faq.2.a":"Yes. The interface is Arabic right-to-left and adapts to phones, tablets and desktop.",
     "faq.3.q":"Can we import our existing student data?",
-    "faq.3.a":"Yes. Students can be imported from an Excel file or pasted as a list, and the system splits them across classes. The demo does not import real data, so please do not send Excel files to it.",
+    "faq.3.a":"Yes. Students can be imported from an Excel file or pasted as a list, and the system splits them across classes.",
     "cta.title":"Ready to see it in your school?",
     "cta.sub":"Email us and we will arrange a trial.",
     "cta.alt":"Or reply to the email you received.",
     "footer.line":"Demo page, sample data",
     "footer.note":"Screenshots are from a demo version; names and numbers are illustrative.",
-    "warn.banner":"⚠ This is a demo with fake data only. Please do not send student data or Excel files to the demo.",
-    "try.warn":"⚠ Demo only, with fake data — please do not send student data or Excel files.",
-    "feat.5.note":"In the demo there is no real-data import — please do not send Excel files.",
+    "try.warn":"The demo shows sample data for illustration only.",
     "footer.top":"Top"
   };
   var AR = {}, nodes = document.querySelectorAll("[data-k]");
