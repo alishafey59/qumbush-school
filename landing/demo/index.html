@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>نظام إدارة المدرسة — عرض الشاشات</title>
+<meta name="description" content="عرض سريع لشاشات نظام إدارة المدرسة: الحضور، الدرجات، متابعة أولياء الأمور، المصروفات، الجدول.">
+<style>
+  :root{
+    --green:#14532d; --green-2:#166534; --sand:#f6f4ee; --ink:#1c1c1c; --muted:#6b6b6b;
+    --line:#e6e2d8; --card:#ffffff;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--sand); color:var(--ink);
+    font-family:"Segoe UI","Noto Naskh Arabic",Tahoma,Arial,sans-serif;
+    line-height:1.6;
+  }
+  header{background:var(--green); color:#fff; padding:18px 16px}
+  .wrap{max-width:1040px; margin:0 auto}
+  header .wrap{display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap}
+  .brand{font-weight:700; font-size:18px}
+  .brand small{display:block; font-weight:400; font-size:13px; opacity:.85}
+  header a.cta{
+    background:#fff; color:var(--green); text-decoration:none; font-weight:700;
+    padding:10px 16px; border-radius:10px; font-size:14px; white-space:nowrap;
+  }
+  .hero{padding:26px 16px 6px}
+  .hero h1{font-size:22px; margin:0 0 6px}
+  .hero p{margin:0; color:var(--muted); font-size:15px}
+  .stage{display:flex; gap:26px; padding:22px 16px 40px; align-items:flex-start; flex-wrap:wrap; justify-content:center}
+  /* الهاتف */
+  .phone{
+    width:390px; max-width:100%; background:#0f172a; border-radius:34px; padding:12px;
+    box-shadow:0 18px 40px rgba(0,0,0,.18); flex:0 0 auto;
+  }
+  .screen{background:#fff; border-radius:26px; overflow:hidden; position:relative}
+  .screen img{display:block; width:100%; height:auto}
+  /* الأزرار */
+  .tabs{
+    display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:16px;
+  }
+  .tab{
+    appearance:none; border:1px solid var(--line); background:var(--card); color:var(--ink);
+    border-radius:12px; padding:10px 8px; font:inherit; font-size:13px; cursor:pointer;
+    display:flex; flex-direction:column; align-items:center; gap:4px; transition:.15s;
+  }
+  .tab span.i{font-size:18px; line-height:1}
+  .tab[aria-selected="true"]{background:var(--green); color:#fff; border-color:var(--green)}
+  .tab:focus-visible{outline:3px solid #94a3b8; outline-offset:2px}
+  /* الشرح */
+  .side{flex:1 1 300px; min-width:260px; max-width:420px}
+  .side h2{font-size:19px; margin:0 0 6px}
+  .side p{margin:0 0 14px; color:#333; font-size:15px}
+  .points{list-style:none; padding:0; margin:0}
+  .points li{
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:10px 12px; margin-bottom:8px; font-size:14px;
+  }
+  .points li b{color:var(--green)}
+  .note{
+    background:#fff7e6; border:1px solid #f0d9a8; border-radius:12px; padding:12px 14px;
+    font-size:14px; margin-top:14px;
+  }
+  footer{background:#fff; border-top:1px solid var(--line); padding:18px 16px; color:var(--muted); font-size:13px}
+  footer .wrap{display:flex; gap:12px; justify-content:space-between; flex-wrap:wrap}
+  footer a{color:var(--green)}
+  @media (max-width:760px){ .stage{flex-direction:column; align-items:center} .side{max-width:none} }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="brand">نظام إدارة المدرسة <small>عرض الشاشات — نسخة ثابتة</small></div>
+    <a class="cta" href="https://qumbush-landing.onrender.com/">اطلب تجربة</a>
+  </div>
+</header>
+
+<div class="hero wrap">
+  <h1>شوف النظام قبل أي مكالمة</h1>
+  <p>ست شاشات من النظام الحقيقي ببيانات مدرسة تجريبية. دوس على أي شاشة تشوفها.</p>
+</div>
+
+<main class="stage wrap">
+  <div>
+    <div class="phone">
+      <div class="screen">
+        <img id="shot" src="shots/followups.png" alt="شاشة متابعة أولياء الأمور" width="390" height="844">
+      </div>
+    </div>
+    <div class="tabs" role="tablist" aria-label="شاشات النظام">
+      <button class="tab" role="tab" data-img="shots/followups.png" data-title="متابعة أولياء الأمور" data-desc="قايمة يومية بمين محتاج مكالمة وليه — غياب أو درجة جديدة — والزرار بيفتح واتساب برسالة جاهزة لولي الأمر." aria-selected="true"><span class="i">📞</span>المتابعة</button>
+      <button class="tab" role="tab" data-img="shots/dashboard.png" data-title="لوحة التحكم" data-desc="صورة المدرسة في نظرة: عدد الطلاب والمدرسين، نسبة الحضور، والدرجات المستنية اعتماد."><span class="i">🏠</span>اللوحة</button>
+      <button class="tab" role="tab" data-img="shots/attendance.png" data-title="دفتر الحضور اليومي" data-desc="المدرس بيسجّل حضور الفصل في ثواني، والغياب بيتحوّل تلقائيًا لرسالة مستحقة لولي الأمر."><span class="i">🗓️</span>الحضور</button>
+      <button class="tab" role="tab" data-img="shots/students.png" data-title="الطلاب" data-desc="كل طلاب المدرسة بكود دخول لكل طالب، مع بحث وفلترة بالفصل والحالة ورقم ولي الأمر."><span class="i">👥</span>الطلاب</button>
+      <button class="tab" role="tab" data-img="shots/timetable.png" data-title="الجدول الدراسي" data-desc="جدول كل فصل بالمدرس والمادة والحصة، وجدول الامتحانات جنبه."><span class="i">📚</span>الجدول</button>
+      <button class="tab" role="tab" data-img="shots/fees.png" data-title="المصروفات" data-desc="المحصّل الشهر ده، المتأخرات، وطلاب عليهم متأخرات — دفعات وسندات قبل ورق."><span class="i">💳</span>المصروفات</button>
+    </div>
+  </div>
+
+  <section class="side" aria-live="polite">
+    <h2 id="s-title">متابعة أولياء الأمور</h2>
+    <p id="s-desc">قايمة يومية بمين محتاج مكالمة وليه — غياب أو درجة جديدة — والزرار بيفتح واتساب برسالة جاهزة لولي الأمر.</p>
+    <ul class="points">
+      <li><b>عربي بالكامل</b> — من اليمين للشمال، ومصمّم للموبايل الأول.</li>
+      <li><b>بيانات مدرسة تجريبية</b> — مفيش أي بيانات طلاب حقيقية في العرض.</li>
+      <li><b>بيشتغل من غير إنترنت بطيء</b> — الشاشات خفيفة والصفحة دي ثابتة.</li>
+    </ul>
+    <div class="note">
+      دي <b>نسخة عرض ثابتة</b> للشاشات. النظام الحقيقي — تسجيل دخول، إدخال درجات، حضور، رسائل — بيتجرب مباشرة في مكالمة ١٠ دقايق.
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>© نظام إدارة المدرسة — عرض شاشات تجريبي.</div>
+    <div><a href="https://qumbush-landing.onrender.com/">الصفحة الرئيسية</a></div>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var shot = document.getElementById('shot');
+    var title = document.getElementById('s-title');
+    var desc = document.getElementById('s-desc');
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+    function select(btn) {
+      tabs.forEach(function (t) { t.setAttribute('aria-selected', t === btn ? 'true' : 'false'); });
+      shot.src = btn.dataset.img;
+      shot.alt = btn.dataset.title;
+      title.textContent = btn.dataset.title;
+      desc.textContent = btn.dataset.desc;
+    }
+    tabs.forEach(function (btn, i) {
+      btn.addEventListener('click', function () { select(btn); });
+      btn.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        var next = tabs[(i + (e.key === 'ArrowLeft' ? 1 : tabs.length - 1)) % tabs.length];
+        next.focus(); select(next);
+      });
+    });
+    // تحميل مسبق للصور عشان التبديل يبقى فوري
+    tabs.forEach(function (b) { var im = new Image(); im.src = b.dataset.img; });
+  })();
+</script>
+</body>
+</html>
