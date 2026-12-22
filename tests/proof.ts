@@ -21,6 +21,7 @@ import { notify } from '../server/src/notify.js';
 import { rankOf } from '../server/src/results.js';
 import { buildBackup, restoreBackup } from '../server/src/backup.js';
 import { hashSecret } from '../server/src/password.js';
+import { inKeepaliveWindow } from '../server/src/keepalive.js';
 import * as XLSX from 'xlsx';
 import * as archiverNs from 'archiver';
 import yauzl from 'yauzl';
@@ -2650,6 +2651,13 @@ check('ولو كل الفصل ناقص: مفيش ترتيب لأي حد ومفي
   JSON.stringify(rankOf([mkRank('a', 90, false)], 'a')));
 check('ومع كل النتائج نهائية: الترتيب متاح', rankOf(three, 'a').available === true);
 check('طالب بنسبة null ما بياخدش ترتيب كاذب', rankOf([mkRank('a', null), mkRank('b', 70)], 'a').rank === null);
+
+// نافذة إبقاء قاعدة الديمو صاحية: ٨:٣٠ص – ١٠:٠٠م بتوقيت القاهرة
+check('keepalive: ٨:٢٩ص القاهرة = برّه النافذة', inKeepaliveWindow(new Date('2026-12-22T06:29:00Z')) === false);
+check('keepalive: ٨:٣٠ص القاهرة = جوّه النافذة', inKeepaliveWindow(new Date('2026-12-22T06:30:00Z')) === true);
+check('keepalive: ٩:٥٩م القاهرة = جوّه النافذة', inKeepaliveWindow(new Date('2026-12-22T19:59:00Z')) === true);
+check('keepalive: ١٠:٠٠م القاهرة = برّه النافذة', inKeepaliveWindow(new Date('2026-12-22T20:00:00Z')) === false);
+check('keepalive: ٥ص القاهرة = برّه النافذة', inKeepaliveWindow(new Date('2026-12-22T03:00:00Z')) === false);
 
 // فحص انحدار: قفل اتصال قاعدة البيانات من برّه (زي Neon لما الكومبيوت تنام)
 // ما لازمش يوقف العملية. بيتشغّل في عملية منفصلة عشان لو وقعت ما توقّعش الفحص كله.

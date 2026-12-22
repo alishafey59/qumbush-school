@@ -3,6 +3,7 @@ import { getDb, migrate, dbContext } from './db.js';
 import { createApp } from './app.js';
 import { alertableFiles, importLegacyFiles, markFileAlerted } from './file-store.js';
 import { notify } from './notify.js';
+import { startDbKeepalive } from './keepalive.js';
 
 const db = await getDb();
 const applied = await migrate(db);
@@ -50,6 +51,13 @@ app.listen(config.port, () => {
   console.log(`  الخادم يعمل على: http://localhost:${config.port}`);
   console.log(`  قاعدة البيانات: ${config.dbMode}${config.dbMode === 'pglite' ? ` (${config.pgliteDir})` : ''}\n`);
 });
+
+// نسخة العرض: استعلام خفيف كل ٩٠ ثانية في ساعات القراءة عشان قاعدة Neon ما تنامش
+// (صحيانها بياخد لحد ٤٠ ثانية، وأول واحد يفتح الديمو بيدفع التمن).
+if (config.importsDisabled) {
+  startDbKeepalive(db);
+  console.log('  إبقاء القاعدة صاحية: شغال (٨:٣٠ص–١٠:٠٠م توقيت القاهرة، كل ٩٠ ثانية)');
+}
 
 process.on('SIGINT', async () => { await db.close(); process.exit(0); });
 process.on('SIGTERM', async () => { await db.close(); process.exit(0); });

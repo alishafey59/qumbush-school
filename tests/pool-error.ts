@@ -59,7 +59,7 @@ const server = net.createServer((sock) => {
   sock.on('error', () => { /* العميل بيقفل السوكيت — متوقع */ });
   sock.on('close', () => sockets.delete(sock));
 
-  sock.on('data', (chunk) => {
+  sock.on('data', (chunk: Buffer) => {
     buffered = Buffer.concat([buffered, chunk]);
     while (buffered.length >= 5) {
       if (!startupDone) {
